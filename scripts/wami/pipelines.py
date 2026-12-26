@@ -1,4 +1,4 @@
-"""MLIR pass pipelines used by ``wami compile``."""
+"""MLIR pass pipelines used by ``wami compile`` and ``wami cc``."""
 
 from __future__ import annotations
 
@@ -63,6 +63,16 @@ LLVM_PREPROCESS = (
     "cse",
 )
 
+CORE_TO_WASMSTACK = (
+    "wami-convert-scf",
+    "wami-convert-arith",
+    "wami-convert-math",
+    "wami-convert-func",
+    "reconcile-unrealized-casts",
+    "convert-to-wasmstack",
+    "verify-wasmstack",
+)
+
 WAMI_TO_WASMSTACK = (
     *WAMI_PREPROCESS,
     # Lower memref; address math is emitted as arith ops.
@@ -80,14 +90,33 @@ WAMI_TO_WASMSTACK = (
     "canonicalize",
     "loop-invariant-code-motion",
     "cse",
-    # Lower the remaining dialects to WasmStack.
-    "wami-convert-scf",
-    "wami-convert-arith",
-    "wami-convert-math",
-    "wami-convert-func",
-    "reconcile-unrealized-casts",
-    "convert-to-wasmstack",
-    "verify-wasmstack",
+    *CORE_TO_WASMSTACK,
+)
+
+# Unstructured ClangIR -> core dialects (arith, math, cf, func, ub) with
+# linear-memory access expressed in the wami dialect.
+CIR_TO_CORE = (
+    "cir-flatten-cfg",
+    "cir-goto-solver",
+    "convert-cir-to-core",
+    "canonicalize",
+)
+
+# Makes core-dialect code produced from C acceptable to the WAMI lowering:
+# structured control flow only, and no value type WebAssembly lacks.
+CORE_LEGALIZE_FOR_WASM = (
+    "lift-cf-to-scf",
+    "legalize-int-widths",
+    "expand-wide-ints",
+    "expand-f128",
+    "lower-scf-index-switch",
+    "canonicalize",
+)
+
+CIR_TO_WASMSTACK = (
+    *CIR_TO_CORE,
+    *CORE_LEGALIZE_FOR_WASM,
+    *CORE_TO_WASMSTACK,
 )
 
 SCF_TO_LLVM_DIALECT = (

@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from wami import cli
+from wami import cli, torture
+from wami.cc import CcOptions
 from wami.compile import Pipeline
 from wami.devices import Execution
 from wami.errors import ConfigError, ToolNotFoundError
 from wami.run import RunOptions
+from wami.torture import TortureOptions
 
 pytestmark = pytest.mark.unit
 
@@ -239,3 +241,160 @@ class TestReproduce:
 
         assert result.exit_code == 2
         assert "--benchmark-filter" in result.output
+
+
+@pytest.fixture
+def c_source(tmp_path: Path) -> Path:
+    path = tmp_path / "prog.c"
+    path.write_text("")
+    return path
+
+
+@pytest.fixture
+def c_compiled(monkeypatch) -> list[CcOptions]:
+    calls: list[CcOptions] = []
+
+    def fake_compile_c_or_raise(env, opts: CcOptions) -> Path:
+        calls.append(opts)
+        return opts.output
+
+    monkeypatch.setattr(cli, "compile_c_or_raise", fake_compile_c_or_raise)
+    return calls
+
+
+class TestCc:
+    def test_defaults_compile_unoptimized_without_extra_libraries(
+        self, c_source, c_compiled
+    ):
+        result = invoke("cc", c_source, "-o", "out/prog.wasm", "--frontend=llvm")
+
+        assert result.exit_code == 0, result.output
+        assert c_compiled == [
+            CcOptions(
+                sources=(c_source,),
+                output=Path("out/prog.wasm"),
+                frontend="llvm",
+                cflags=("-O0",),
+            )
+        ]
+
+    def test_several_sources_flags_and_libraries(self, c_source, c_compiled, tmp_path):
+        second = tmp_path / "lib.c"
+        second.write_text("")
+        invoke(
+            "cc", c_source, second, "-o", "p.wasm", "--frontend", "cir",
+            "--cflags", "-O0 -w -DX=1", "-l", "setjmp", "-l", "wasi-emulated-mman",
+            "--stage-timeout", "5",
+        )  # fmt: skip
+
+        assert c_compiled == [
+            CcOptions(
+                sources=(c_source, second),
+                output=Path("p.wasm"),
+                frontend="cir",
+                cflags=("-O0", "-w", "-DX=1"),
+                libraries=("setjmp", "wasi-emulated-mman"),
+                stage_timeout=5.0,
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["-o", "p.wasm", "--frontend=llvm"],
+            ["{c}", "--frontend=llvm"],
+            ["{c}", "-o", "p.wasm"],
+            ["{c}", "-o", "p.wasm", "--frontend=gcc"],
+            ["missing.c", "-o", "p.wasm", "--frontend=llvm"],
+            ["{c}", "-o", "p.wasm", "--frontend=llvm", "--stage-timeout=0"],
+        ],
+    )
+    def test_usage_errors(self, c_source, c_compiled, args):
+        result = invoke("cc", *(arg.format(c=c_source) for arg in args))
+
+        assert result.exit_code == 2
+        assert c_compiled == []
+
+
+@pytest.fixture
+def tortured(monkeypatch) -> list[TortureOptions]:
+    calls: list[TortureOptions] = []
+
+    def fake_torture(env, opts: TortureOptions) -> int:
+        calls.append(opts)
+        return 0
+
+    monkeypatch.setattr(torture, "torture", fake_torture)
+    return calls
+
+
+class TestTorture:
+    def test_defaults_report_under_results_and_use_the_platform_flags(
+        self, tmp_path, tortured
+    ):
+        result = invoke("torture", tmp_path, "--frontend=llvm")
+
+        assert result.exit_code == 0, result.output
+        [opts] = tortured
+        assert opts.suite_dir == tmp_path
+        assert opts.frontend == "llvm"
+        assert opts.report.parts[-3:] == ("results", "torture", "llvm.json")
+        assert opts.cflags == torture.PLATFORM_CFLAGS
+        assert opts.libraries == torture.PLATFORM_LIBRARIES
+        assert (opts.jobs, opts.filters, opts.only_from, opts.baseline) == (
+            1,
+            (),
+            None,
+            None,
+        )
+
+    def test_every_option(self, tmp_path, tortured):
+        earlier = tmp_path / "earlier.json"
+        earlier.write_text("{}")
+        invoke(
+            "torture", tmp_path, "--frontend", "cir", "-j", "3",
+            "--filter", "ieee/*", "--filter", "pr9*",
+            "--only-from", earlier, "--baseline", earlier,
+            "--report", tmp_path / "r.json", "--cflags", "-DX", "--libraries", "",
+            "--timeout", "2.5", "--compile-timeout", "30", "--work-dir", tmp_path / "w",
+        )  # fmt: skip
+
+        assert tortured == [
+            TortureOptions(
+                suite_dir=tmp_path,
+                frontend="cir",
+                report=tmp_path / "r.json",
+                jobs=3,
+                filters=("ieee/*", "pr9*"),
+                only_from=earlier,
+                baseline=earlier,
+                cflags=("-DX",),
+                libraries=(),
+                run_timeout=2.5,
+                compile_timeout=30.0,
+                work_dir=tmp_path / "w",
+            )
+        ]
+
+    def test_regressions_against_the_baseline_fail_the_command(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(torture, "torture", lambda env, opts: 3)
+
+        assert invoke("torture", tmp_path, "--frontend=cir").exit_code == 1
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--frontend=llvm"],
+            ["{suite}"],
+            ["{suite}/missing", "--frontend=llvm"],
+            ["{suite}", "--frontend=llvm", "-j", "0"],
+            ["{suite}", "--frontend=llvm", "--baseline", "missing.json"],
+        ],
+    )
+    def test_usage_errors(self, tmp_path, tortured, args):
+        result = invoke("torture", *(arg.format(suite=tmp_path) for arg in args))
+
+        assert result.exit_code == 2
+        assert tortured == []

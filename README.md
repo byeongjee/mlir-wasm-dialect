@@ -15,6 +15,7 @@ Abstraction](https://arxiv.org/abs/2506.16048).
 - `include/Coro`, `lib/Coro`: coroutine intrinsics and passes
 - `benchmark/polybench`: benchmark scripts
 - `toolchain/local-executor`, `toolchain/mcu-wasm-executor`, `toolchain/wasmtime-executor`: runtime harnesses
+- `toolchain/wasi-executor`: runs WASI command modules on Node.js (`node:wasi`)
 
 ## Build
 
@@ -156,9 +157,27 @@ uv run wami run benchmark/polybench/small/2mm.mlir --device=local_wasmtime --com
 | `wami run` | Compile and execute on `local_wasmtime`, `local_node`, `local_wamr` or `mcu` |
 | `wami coro-run` | Build a coroutine program and run it on Wizard |
 | `wami reproduce` | Run the paper experiments (`build`, `correctness`, `perf`, `plot`, `stack-switching`) |
+| `wami cc` | C to a WASI command module, `--frontend=llvm` (wasi-sdk clang) or `--frontend=cir` (ClangIR and the WAMI backend) |
+| `wami torture` | Run GCC's `gcc.c-torture/execute` suite through `wami cc` and report per-stage failures |
 
 `wami compile --compiler=wami` follows the same `wami -> wasmstack -> wasm-emit`
 pipeline shown above.
+
+C programs are compiled at `-O0` and linked like wasi-sdk's own driver does
+(`crt1-command.o`, libc, compiler-rt builtins) with an 8 MiB stack:
+
+```sh
+uv run wami cc hello.c -o out/hello.wasm --frontend=llvm
+node toolchain/wasi-executor/run_wasi.mjs out/hello.wasm
+uv run wami torture <gcc>/gcc/testsuite/gcc.c-torture/execute --frontend=llvm -j4
+uv run wami torture <gcc>/gcc/testsuite/gcc.c-torture/execute --frontend=cir -j4 \
+    --baseline results/torture/llvm.json
+```
+
+`run_wasi.mjs` exits with the program's exit code, or with 134 and a
+`wasi-executor: trap: <reason>` line on stderr when it traps. `wami torture`
+writes `results/torture/<frontend>.json` and a summary next to it; with
+`--baseline` it exits with 1 if a test the baseline passes no longer passes.
 
 Environment:
 
@@ -166,6 +185,9 @@ Environment:
 - `MLIR_DIR` or `LLVM_BIN_DIR`: where `mlir-opt`, `mlir-translate`, `opt` and
   `llc` are taken from, before `PATH`.
 - `WASM_LD_BIN`: overrides `wasm-ld`.
+- `WAMI_CIR_CLANG`: a clang built with `CLANG_ENABLE_CIR=ON`, for
+  `--frontend=cir`. Defaults to `clang` next to the LLVM tools above; `PATH` is
+  not searched.
 - `WIZARD_ENGINE_DIR` or `WIZARD_WIZENG_BIN`: for `coro-run` and
   `reproduce stack-switching`.
 - `ZEPHYRPROJECT`: for `--device=mcu`.
