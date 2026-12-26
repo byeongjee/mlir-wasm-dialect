@@ -1,0 +1,67 @@
+//===- CIRLayout.cpp - Memory layout of ClangIR types -----------*- C++ -*-===//
+//
+// This file is licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// This file implements the memoized layout queries on ClangIR types.
+//
+//===----------------------------------------------------------------------===//
+
+#include "CIRToCore/CIRLayout.h"
+
+#include "clang/CIR/Dialect/IR/CIRDialect.h"
+
+#include "llvm/Support/MathExtras.h"
+
+namespace mlir::cirtocore {
+
+CIRLayout::CIRLayout(ModuleOp module) : module(module), dataLayout(module) {}
+
+uint64_t CIRLayout::sizeOf(Type type) {
+  if (isa<cir::VoidType, cir::FuncType>(type))
+    return 1;
+  return llvm::alignTo(dataLayout.getTypeSize(type),
+                       dataLayout.getTypeABIAlignment(type));
+}
+
+uint64_t CIRLayout::accessSizeOf(Type type) {
+  return dataLayout.getTypeSize(type);
+}
+
+uint64_t CIRLayout::alignOf(Type type) {
+  auto cached = alignments.find(type);
+  if (cached != alignments.end())
+    return cached->second;
+  uint64_t alignment = computeAlignOf(type);
+  alignments[type] = alignment;
+  return alignment;
+}
+
+uint64_t CIRLayout::computeAlignOf(Type type) {
+  if (isa<cir::VoidType, cir::FuncType>(type))
+    return 1;
+  if (auto array = dyn_cast<cir::ArrayType>(type))
+    return alignOf(array.getElementType());
+  uint64_t alignment = dataLayout.getTypeABIAlignment(type);
+  auto record = dyn_cast<cir::RecordType>(type);
+  if (!record || !record.getName())
+    return alignment;
+  if (cir::RecordLayoutAttr recordLayout =
+          cir::tryGetRecordLayout(module, record.getName()))
+    return std::max(alignment, recordLayout.getRecordAlign());
+  return alignment;
+}
+
+uint64_t CIRLayout::memberOffset(cir::RecordType record, unsigned memberIndex) {
+  SmallVector<uint64_t> &offsets = memberOffsets[record];
+  if (offsets.empty())
+    for (unsigned index = 0, count = record.getNumElements(); index < count;
+         ++index)
+      offsets.push_back(record.getElementOffset(dataLayout, index));
+  return offsets[memberIndex];
+}
+
+} // namespace mlir::cirtocore

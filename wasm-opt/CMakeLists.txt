@@ -11,7 +11,13 @@ set(LIBS
     MLIRLocalTransforms
     MLIRWAMI
     MLIRWasmStack)
+if(WAMI_ENABLE_CIR)
+  list(APPEND LIBS MLIRCIRToCore MLIRCIRTransforms CIRRegisterAllDialects)
+endif()
 add_llvm_executable(wasm-opt wasm-opt.cpp)
+if(WAMI_ENABLE_CIR)
+  target_compile_definitions(wasm-opt PRIVATE WAMI_ENABLE_CIR)
+endif()
 
 llvm_update_compile_flags(wasm-opt)
 target_link_libraries(wasm-opt PRIVATE ${LIBS})

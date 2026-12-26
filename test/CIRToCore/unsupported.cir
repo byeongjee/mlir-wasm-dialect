@@ -1,0 +1,166 @@
+// RUN: wasm-opt %s --convert-cir-to-core --split-input-file --verify-diagnostics
+
+!s32i = !cir.int<s, 32>
+// expected-error@+1 {{convert-cir-to-core: unsupported target: the data layout of the module makes pointers 8 bytes wide, wasm32 needs 4}}
+module {
+cir.func @needs_a_wasm32_data_layout(%a: !s32i) -> !s32i {
+  cir.return %a : !s32i
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+!rec_S = !cir.struct<"S" {data !s32i, data !s32i}>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+2 {{convert-cir-to-core: unsupported passing '!cir.struct<"S" {data !cir.int<s, 32>, data !cir.int<s, 32>}>' by value (aggregate ABI not implemented)}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func @aggregate_parameter(%s: !rec_S) {
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+!rec_S = !cir.struct<"S" {data !s32i, data !s32i}>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+2 {{convert-cir-to-core: unsupported passing '!cir.struct<"S" {data !cir.int<s, 32>, data !cir.int<s, 32>}>' by value (aggregate ABI not implemented)}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func private @returns_aggregate() -> !rec_S
+}
+
+// -----
+
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+2 {{convert-cir-to-core: unsupported passing '!cir.complex<!cir.float>' by value (aggregate ABI not implemented)}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func @complex_parameter(%c: !cir.complex<!cir.float>) {
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+2 {{convert-cir-to-core: unsupported definition of variadic function @variadic_definition}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func @variadic_definition(%a: !s32i, ...) {
+  cir.return
+}
+}
+
+// -----
+
+!s8i = !cir.int<s, 8>
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func private @printf(!cir.ptr<!s8i>, ...) -> !s32i
+cir.func @variadic_arguments(%format: !cir.ptr<!s8i>, %a: !s32i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported variadic arguments in a call}}
+// expected-error@+1 {{failed to legalize operation 'cir.call'}}
+  %0 = cir.call @printf(%format, %a) : (!cir.ptr<!s8i>, !s32i) -> !s32i
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func no_proto private @unknown(...) -> !s32i
+cir.func @unprototyped_declaration_called_with_arguments(%a: !s32i) {
+  %0 = cir.get_global @unknown : !cir.ptr<!cir.func<(...) -> !s32i>>
+  %1 = cir.cast bitcast %0 : !cir.ptr<!cir.func<(...) -> !s32i>> -> !cir.ptr<!cir.func<(!s32i) -> !s32i>>
+// expected-error@+2 {{convert-cir-to-core: unsupported call of @unknown, which is declared without a prototype and not defined}}
+// expected-error@+1 {{failed to legalize operation 'cir.call'}}
+  %2 = cir.call %1(%a) : (!cir.ptr<!cir.func<(!s32i) -> !s32i>>, !s32i) -> !s32i
+  cir.return
+}
+}
+
+// -----
+
+!s129i = !cir.int<s, 129>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @integer_wider_than_128_bits(%p: !cir.ptr<!s129i>) {
+// expected-error@+2 {{convert-cir-to-core: unsupported type '!cir.int<s, 129>'}}
+// expected-error@+1 {{failed to legalize operation 'cir.const'}}
+  %0 = cir.const #cir.int<1> : !s129i
+  cir.return
+}
+}
+
+// -----
+
+!s128i = !cir.int<s, 128>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @switch_on_a_wide_integer(%a: !s128i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported switch on '!cir.int<s, 128>'}}
+// expected-error@+1 {{failed to legalize operation 'cir.switch.flat'}}
+  cir.switch.flat %a : !s128i, ^bb1 [
+    1: ^bb1
+  ]
+^bb1:
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @vector_arithmetic(%p: !cir.ptr<!cir.vector<4 x !s32i>>) {
+  %0 = cir.load %p : !cir.ptr<!cir.vector<4 x !s32i>>, !cir.vector<4 x !s32i>
+// expected-error@+2 {{convert-cir-to-core: unsupported 'cir.add' on '!cir.vector<4 x !cir.int<s, 32>>'}}
+// expected-error@+1 {{failed to legalize operation 'cir.add'}}
+  %1 = cir.add %0, %0 : !cir.vector<4 x !s32i>
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @atomic_load(%p: !cir.ptr<!s32i>) -> !s32i {
+// expected-error@+2 {{convert-cir-to-core: unsupported atomic load}}
+// expected-error@+1 {{failed to legalize operation 'cir.load'}}
+  %0 = cir.load atomic(seq_cst) %p : !cir.ptr<!s32i>, !s32i
+  cir.return %0 : !s32i
+}
+}
+
+// -----
+
+!u32i = !cir.int<u, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @operation_without_a_pattern(%a: !u32i) -> !u32i {
+// expected-error@+1 {{failed to legalize operation 'cir.byte_swap'}}
+  %0 = cir.byte_swap %a : !u32i
+  cir.return %0 : !u32i
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.global external @target = #cir.int<1> : !s32i
+// expected-error@+2 {{convert-cir-to-core: unsupported variable alias @alias}}
+// expected-error@+1 {{failed to legalize operation 'cir.global'}}
+cir.global external @alias alias(@target) : !s32i
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @original() {
+  cir.return
+}
+// expected-error@+2 {{convert-cir-to-core: unsupported function alias @alias}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func @alias() alias(@original)
+}
