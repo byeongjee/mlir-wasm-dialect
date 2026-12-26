@@ -30,6 +30,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVarArgs.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVectors.h"
+#include "CIRToCore/FortifiedCalls.h"
 #include "CIRToCore/LabelAddresses.h"
 #include "CIRToCore/LoopCarriedAggregates.h"
 #include "CIRToCore/OverflowChecks.h"
@@ -120,6 +121,7 @@ public:
   void runOnOperation() final {
     ModuleOp module = getOperation();
     lowerLabelAddresses(module);
+    simplifyFortifiedCalls(module);
     legalizeOverflowChecks(module);
     eraseUnreachableBlocksOfFunctions(module);
 

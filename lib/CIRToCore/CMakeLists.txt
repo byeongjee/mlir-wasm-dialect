@@ -3,6 +3,7 @@ add_mlir_dialect_library(
   CIRLayout.cpp
   CIRToCorePasses.cpp
   ConversionContext.cpp
+  FortifiedCalls.cpp
   GlobalInitializer.cpp
   LabelAddresses.cpp
   LoopCarriedAggregates.cpp
