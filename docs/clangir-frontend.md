@@ -180,6 +180,7 @@ The other two, `20210505-1` and `pr56982`, need `setjmp` and `longjmp`.
   compilers. No wasi-libc function has such a signature.
 - Atomic operations are lowered to plain memory accesses, because the modules
   are single-threaded.
-- Inline assembly is supported only with an empty template.
+- Inline assembly is supported only if its template is empty or contains only
+  comments. The alternatives of an operand have to be tied to the same output.
 - Other unsupported constructs stop `convert-cir-to-core` with an error that
   names them.
