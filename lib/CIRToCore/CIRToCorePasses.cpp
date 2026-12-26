@@ -21,6 +21,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertControlFlow.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertFunc.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertGlobals.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertInlineAsm.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "WAMI/WAMIDialect.h"
 
@@ -51,6 +52,7 @@ static void populateCIRToCorePatterns(ConversionContext &context,
   populateCIRConvertGlobalsPatterns(context, patterns);
   populateCIRConvertMemoryPatterns(context, patterns);
   populateCIRConvertBitfieldsPatterns(context, patterns);
+  populateCIRConvertInlineAsmPatterns(context, patterns);
 }
 
 /// The conversion driver never visits unreachable blocks, which would leave
