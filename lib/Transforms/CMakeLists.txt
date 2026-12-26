@@ -9,6 +9,7 @@ add_mlir_dialect_library(
   SimplifyRemainder.cpp
   ScfLoopUnroll.cpp
   StrengthReduce.cpp
+  UbPoisonToZero.cpp
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/Transforms
   DEPENDS
@@ -24,4 +25,5 @@ add_mlir_dialect_library(
   MLIRMemRefDialect
   MLIRSCFDialect
   MLIRSCFUtils
-  MLIRPass)
+  MLIRPass
+  MLIRUBDialect)
