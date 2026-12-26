@@ -454,6 +454,14 @@ public:
       importOp.erase();
     }
 
+    for (wami::TagOp tag : tagsToConvert) {
+      if (!tag.getExternal())
+        continue;
+      wasmstack::TagImportOp::create(builder, tag.getLoc(), tag.getSymName(),
+                                     runtime::importModule, tag.getSymName(),
+                                     tag.getType());
+    }
+
     if (failed(declareRuntimeImports(runtimeNeeds, module, builder))) {
       signalPassFailure();
       return;
@@ -475,9 +483,10 @@ public:
     }
 
     for (wami::TagOp tag : tagsToConvert) {
-      wasmstack::TagOp::create(builder, tag.getLoc(), tag.getSymNameAttr(),
-                               TypeAttr::get(tag.getType()),
-                               tag.getExportNameAttr());
+      if (!tag.getExternal())
+        wasmstack::TagOp::create(builder, tag.getLoc(), tag.getSymNameAttr(),
+                                 TypeAttr::get(tag.getType()),
+                                 tag.getExportNameAttr());
       tag.erase();
     }
 

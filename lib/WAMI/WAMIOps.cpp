@@ -699,3 +699,31 @@ FuncAliasOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
            << " has type " << function.getFunctionType();
   return success();
 }
+
+//===----------------------------------------------------------------------===//
+// Tags and Exceptions
+//===----------------------------------------------------------------------===//
+
+LogicalResult TagOp::verify() {
+  if (getExternal() && getExportName())
+    return emitOpError("an external tag cannot be exported");
+  return success();
+}
+
+LogicalResult TryOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto tag = symbolTable.lookupNearestSymbolFrom<TagOp>(*this, getTagAttr());
+  if (!tag)
+    return emitOpError("unknown wami.tag symbol ") << getTagAttr();
+  if (tag.getType().getNumResults() != 0)
+    return emitOpError("the tag of an exception must not have results");
+  if (getBody().getNumArguments() != 0)
+    return emitOpError("body must not have arguments");
+  return verifyTypeSequence("handler argument", getHandler().getArgumentTypes(),
+                            tag.getType().getInputs(), *this);
+}
+
+LogicalResult TryYieldOp::verify() {
+  return verifyTypeSequence(
+      "try.yield", getValues().getTypes(),
+      cast<TryOp>((*this)->getParentOp()).getResultTypes(), *this);
+}

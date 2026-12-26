@@ -115,7 +115,7 @@ void TreeWalker::processOperation(Operation *op) {
   bool forceLocalOperands =
       isa<wasmssa::BlockOp, wasmssa::LoopOp, wasmssa::IfOp,
           wasmssa::BlockReturnOp, wasmssa::BranchIfOp, wami::CallIndirectOp,
-          wami::ResumeOp, wami::ResumeThrowOp>(op);
+          wami::ResumeOp, wami::ResumeThrowOp, wami::TryYieldOp>(op);
 
   // Process operands left-to-right so that after reordering:
   // - Left operand's definition ends up further from use (pushed first)

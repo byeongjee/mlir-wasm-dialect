@@ -165,6 +165,8 @@ private:
   /// Emit a WasmSSA if operation
   void emitIf(wasmssa::IfOp ifOp);
 
+  void emitTry(wami::TryOp tryOp);
+
   /// Emit a WasmSSA branch_if operation
   void emitBranchIf(wasmssa::BranchIfOp branchIfOp);
 

@@ -561,6 +561,8 @@ void WasmStackEmitter::emitOperation(Operation *op) {
     emitIf(ifOp);
   } else if (auto branchIfOp = dyn_cast<wasmssa::BranchIfOp>(op)) {
     emitBranchIf(branchIfOp);
+  } else if (auto tryOp = dyn_cast<wami::TryOp>(op)) {
+    emitTry(tryOp);
   } else if (auto blockReturnOp = dyn_cast<wasmssa::BlockReturnOp>(op)) {
     // Block return: emit the operands that will be the block's result
     // These values must be on the stack when control exits the block
@@ -828,6 +830,30 @@ void WasmStackEmitter::emitIf(wasmssa::IfOp ifOp) {
                /*requireEntryBlock=*/false);
 }
 
+void WasmStackEmitter::emitTry(wami::TryOp tryOp) {
+  Location loc = tryOp.getLoc();
+  std::string label = generateLabel("try");
+  SmallVector<Type> resultTypes(tryOp.getResultTypes());
+  auto wasmTry =
+      TryOp::create(builder, loc, label, builder.getTypeArrayAttr(resultTypes),
+                    tryOp.getTag());
+
+  auto emitTryRegion = [&](Region &source, Region &target) {
+    OpBuilder::InsertionGuard guard(builder);
+    ScopedStackState stackGuard(*this);
+    ScopedLabel labelGuard(*this, label, /*isLoop=*/false);
+    builder.setInsertionPointToStart(&target.emplaceBlock());
+    emitRegionBlocks(source, /*isInLoop=*/false);
+  };
+  emitTryRegion(tryOp.getBody(), wasmTry.getBody());
+  if (failed)
+    return;
+  emitTryRegion(tryOp.getHandler(), wasmTry.getHandler());
+  if (failed)
+    return;
+  materializeResults(loc, tryOp.getResults());
+}
+
 void WasmStackEmitter::emitBranchIf(wasmssa::BranchIfOp branchIfOp) {
   Location loc = branchIfOp.getLoc();
 
@@ -933,6 +959,15 @@ Block *WasmStackEmitter::emitTerminatorAndGetNext(Operation *terminator,
     // Else: values on stack, control flows to block end naturally
 
     return nullptr; // Stop processing this CFG path
+  }
+
+  if (auto yieldOp = dyn_cast<wami::TryYieldOp>(terminator)) {
+    for (Value value : yieldOp.getValues()) {
+      emitOperandIfNeeded(value);
+      if (failed)
+        return nullptr;
+    }
+    return nullptr;
   }
 
   // Handle function return
