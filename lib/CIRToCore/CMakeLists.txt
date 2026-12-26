@@ -4,6 +4,7 @@ add_mlir_dialect_library(
   CIRToCorePasses.cpp
   ConversionContext.cpp
   GlobalInitializer.cpp
+  RecordABI.cpp
   WasmABI.cpp
   ConversionPatterns/CIRConvertArithmetic.cpp
   ConversionPatterns/CIRConvertCalls.cpp
@@ -15,6 +16,7 @@ add_mlir_dialect_library(
   ConversionPatterns/CIRConvertMemory.cpp
   ConversionPatterns/ConversionUtils.cpp
   ConversionPatterns/MemoryAccess.cpp
+  ConversionPatterns/PassedValues.cpp
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/CIRToCore
   DEPENDS

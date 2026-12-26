@@ -13,6 +13,7 @@
 
 #include "CIRToCore/ConversionPatterns/CIRConvertFunc.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
+#include "CIRToCore/ConversionPatterns/PassedValues.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 
@@ -88,12 +89,15 @@ FuncOpLowering::moveBody(cir::FuncOp op, func::FuncOp function,
   unsigned coreIndex = signature.firstParameterIndex();
   for (auto [passing, bodyArgument] :
        llvm::zip(signature.parameters, (*bodyEntry)->getArguments())) {
-    if (passing.kind != PassingKind::Direct &&
-        passing.kind != PassingKind::Extend)
-      return unsupported(loc, "parameter of " + describe(passing.sourceType));
-    bodyArguments.push_back(
-        createReceivedValue(rewriter, loc, prologue->getArgument(coreIndex++),
-                            bodyArgument.getType()));
+    Value passed;
+    if (passing.abiType)
+      passed = prologue->getArgument(coreIndex++);
+    FailureOr<Value> received =
+        createReceivedValue(context, rewriter, loc, passing, passed);
+    if (failed(received))
+      return failure();
+    assert(received->getType() == bodyArgument.getType());
+    bodyArguments.push_back(*received);
   }
   cf::BranchOp::create(rewriter, loc, *bodyEntry, bodyArguments);
   return success();

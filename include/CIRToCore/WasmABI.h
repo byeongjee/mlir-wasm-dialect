@@ -14,6 +14,8 @@
 #ifndef CIRTOCORE_WASMABI_H
 #define CIRTOCORE_WASMABI_H
 
+#include "CIRToCore/CIRLayout.h"
+
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
@@ -33,8 +35,8 @@ enum class PassingKind {
   Indirect,
   /// A result written through a pointer the caller passes as first parameter.
   SRet,
-  /// The value is passed as the members it consists of.
-  Expand,
+  /// A record in memory is passed as the only scalar it consists of.
+  Unwrap,
   /// Nothing crosses the boundary.
   Ignore,
 };
@@ -45,6 +47,8 @@ struct ValuePassing {
   /// Type of the wasm-level value; null for SRet and Ignore.
   Type abiType;
   bool signExtend = false;
+  /// Type of the access that covers the whole record; null unless Unwrap.
+  Type memoryType = {};
 };
 
 struct LoweredSignature {
@@ -63,8 +67,8 @@ struct LoweredSignature {
 /// The wasm32 C ABI ("basic C ABI" of the WebAssembly tool conventions).
 class WasmABI {
 public:
-  explicit WasmABI(const TypeConverter &typeConverter)
-      : typeConverter(typeConverter) {}
+  WasmABI(const TypeConverter &typeConverter, CIRLayout &layout)
+      : typeConverter(typeConverter), layout(layout) {}
 
   FailureOr<ValuePassing> classifyArgument(Type type, Location loc) const;
   FailureOr<ValuePassing> classifyResult(Type type, Location loc) const;
@@ -77,18 +81,17 @@ public:
 
 private:
   FailureOr<ValuePassing> classifyScalar(Type type, Location loc) const;
+  FailureOr<ValuePassing> classifyValue(Type type, Location loc) const;
+  /// Classifies the object of type `sourceType` as if its type were
+  /// `viewedType`; the two differ for transparent unions only.
+  FailureOr<ValuePassing> classifyObject(Type sourceType, Type viewedType,
+                                         Location loc) const;
+  FailureOr<ValuePassing> classifyUnwrapped(Type sourceType, Type element,
+                                            Location loc) const;
 
   const TypeConverter &typeConverter;
+  CIRLayout &layout;
 };
-
-/// Widens `value`, of the converted C type, to the wasm-level value that
-/// `passing` sends across a call.
-Value createPassedValue(OpBuilder &builder, Location loc,
-                        const ValuePassing &passing, Value value);
-
-/// Narrows the wasm-level value `passed` back to the converted C type `type`.
-Value createReceivedValue(OpBuilder &builder, Location loc, Value passed,
-                          Type type);
 
 } // namespace mlir::cirtocore
 

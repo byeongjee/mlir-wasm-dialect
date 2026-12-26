@@ -40,6 +40,10 @@ public:
   /// record layout table records.
   uint64_t alignOf(Type type);
 
+  /// Whether `record` is passed as its first member because it was declared
+  /// with `__attribute__((transparent_union))`.
+  bool isTransparentUnion(cir::RecordType record) const;
+
   uint64_t memberOffset(cir::RecordType record, unsigned memberIndex);
 
 private:
