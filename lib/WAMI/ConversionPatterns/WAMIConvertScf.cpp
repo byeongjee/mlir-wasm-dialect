@@ -22,6 +22,11 @@ namespace mlir::wami {
 
 namespace {
 
+bool isWasmNumericType(Type type) {
+  return type.isInteger(32) || type.isInteger(64) || type.isF32() ||
+         type.isF64();
+}
+
 //===----------------------------------------------------------------------===//
 // IfOp Lowering
 //===----------------------------------------------------------------------===//
@@ -496,6 +501,13 @@ struct WhileOpLowering : public OpConversionPattern<scf::WhileOp> {
       resultTypes.push_back(getTypeConverter()->convertType(t));
     }
 
+    bool resultsMatchLoopValues = beforeTypes == resultTypes;
+    if (!resultsMatchLoopValues &&
+        !llvm::all_of(resultTypes, isWasmNumericType))
+      return rewriter.notifyMatchFailure(
+          op, "loop results that differ from the loop-carried values must be "
+              "of a WebAssembly numeric type");
+
     SmallVector<Value, 4> normalizedInitValues;
     if (failed(normalizeOperandsToTypes(initValues, beforeTypes, loc, rewriter,
                                         normalizedInitValues)))
@@ -520,11 +532,19 @@ struct WhileOpLowering : public OpConversionPattern<scf::WhileOp> {
     Block *blockEntry = blockOp.createBlock();
     rewriter.setInsertionPointToEnd(blockEntry);
 
-    // Create a dummy exit block within the outer block
+    // The loop only exits through the branch to the outer block, so the block
+    // following the loop is never executed. It still has to produce values of
+    // the result types to keep the outer block well typed.
     Block *loopExitBlock = rewriter.createBlock(&blockOp.getBody());
     rewriter.setInsertionPointToEnd(loopExitBlock);
-    wasmssa::BlockReturnOp::create(
-        rewriter, loc, SmallVector<Value>(blockEntry->getArguments()));
+    SmallVector<Value> neverUsedResults(blockEntry->getArguments());
+    if (!resultsMatchLoopValues) {
+      neverUsedResults.clear();
+      for (Type resultType : resultTypes)
+        neverUsedResults.push_back(
+            createZeroConstant(resultType, loc, rewriter));
+    }
+    wasmssa::BlockReturnOp::create(rewriter, loc, neverUsedResults);
 
     // Go back to block entry
     rewriter.setInsertionPointToEnd(blockEntry);
@@ -537,29 +557,11 @@ struct WhileOpLowering : public OpConversionPattern<scf::WhileOp> {
     Block *loopBody = loopOp.createBlock();
     rewriter.setInsertionPointToEnd(loopBody);
 
-    // Map before region arguments
-    IRMapping beforeMapping;
-    for (auto [oldArg, newArg] :
-         llvm::zip(op.getBefore().getArguments(), loopBody->getArguments())) {
-      beforeMapping.map(oldArg, newArg);
-    }
-
-    // Clone before region (condition check)
-    for (auto &beforeOp : op.getBefore().front().without_terminator()) {
-      rewriter.clone(beforeOp, beforeMapping);
-    }
-
-    // Handle scf.condition
-    auto conditionOp =
-        cast<scf::ConditionOp>(op.getBefore().front().getTerminator());
-    Value cond = beforeMapping.lookupOrDefault(conditionOp.getCondition());
+    Value cond;
+    SmallVector<Value> condArgs;
+    moveRegionBody(op.getBefore(), loopBody, loopBody->getArguments(), rewriter,
+                   condArgs, &cond);
     cond = ensureI32Condition(cond, loc, rewriter);
-
-    // Get values to pass to after region
-    SmallVector<Value, 4> condArgs;
-    for (Value v : conditionOp.getArgs()) {
-      condArgs.push_back(beforeMapping.lookupOrDefault(v));
-    }
 
     SmallVector<Value, 4> normalizedCondArgs;
     if (failed(normalizeOperandsToTypes(condArgs, resultTypes, loc, rewriter,
@@ -576,27 +578,9 @@ struct WhileOpLowering : public OpConversionPattern<scf::WhileOp> {
     wasmssa::BranchIfOp::create(rewriter, loc, notCond,
                                 /*exitLevel=*/1, normalizedCondArgs, bodyBlock);
 
-    // In body block, execute after region
-    rewriter.setInsertionPointToEnd(bodyBlock);
-
-    // Map after region arguments to condArgs
-    IRMapping afterMapping;
-    for (auto [oldArg, newArg] :
-         llvm::zip(op.getAfter().getArguments(), normalizedCondArgs)) {
-      afterMapping.map(oldArg, newArg);
-    }
-
-    // Clone after region (loop body)
-    for (auto &afterOp : op.getAfter().front().without_terminator()) {
-      rewriter.clone(afterOp, afterMapping);
-    }
-
-    // Handle scf.yield
-    auto yieldOp = cast<scf::YieldOp>(op.getAfter().front().getTerminator());
-    SmallVector<Value, 4> yieldValues;
-    for (Value v : yieldOp.getOperands()) {
-      yieldValues.push_back(afterMapping.lookupOrDefault(v));
-    }
+    SmallVector<Value> yieldValues;
+    moveRegionBody(op.getAfter(), bodyBlock, normalizedCondArgs, rewriter,
+                   yieldValues);
 
     SmallVector<Value, 4> normalizedYieldValues;
     if (failed(normalizeOperandsToTypes(yieldValues, beforeTypes, loc, rewriter,
@@ -607,6 +591,165 @@ struct WhileOpLowering : public OpConversionPattern<scf::WhileOp> {
     wasmssa::BlockReturnOp::create(rewriter, loc, normalizedYieldValues);
 
     // Replace the original op
+    rewriter.replaceOp(op, afterBlock->getArguments());
+    return success();
+  }
+
+private:
+  /// Moves the operations of the single block of \p region to the end of
+  /// \p dest, with \p argValues standing in for the block arguments, and
+  /// leaves the insertion point there. The region terminator is erased; its
+  /// operands are returned in \p terminatorArgs, and the loop condition of an
+  /// scf.condition in \p condition.
+  ///
+  /// The operations are moved rather than cloned so that nested region ops,
+  /// which the driver has already scheduled for conversion, are converted in
+  /// place.
+  static void moveRegionBody(Region &region, Block *dest, ValueRange argValues,
+                             ConversionPatternRewriter &rewriter,
+                             SmallVectorImpl<Value> &terminatorArgs,
+                             Value *condition = nullptr) {
+    Block *source = &region.front();
+    DenseMap<Value, Value> replacementOf;
+    for (auto [arg, value] : llvm::zip_equal(source->getArguments(), argValues))
+      replacementOf[arg] = value;
+    auto remap = [&](Value value) {
+      Value replacement = replacementOf.lookup(value);
+      return replacement ? replacement : value;
+    };
+
+    Operation *terminator = source->getTerminator();
+    ValueRange forwarded = terminator->getOperands();
+    if (auto conditionOp = dyn_cast<scf::ConditionOp>(terminator)) {
+      *condition = remap(conditionOp.getCondition());
+      forwarded = conditionOp.getArgs();
+    }
+    for (Value value : forwarded)
+      terminatorArgs.push_back(remap(value));
+    rewriter.eraseOp(terminator);
+
+    rewriter.inlineBlockBefore(source, dest, dest->end(), argValues);
+    rewriter.setInsertionPointToEnd(dest);
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// IndexSwitchOp Lowering
+//===----------------------------------------------------------------------===//
+
+/// Rewrites scf.index_switch into a chain of scf.if ops, one equality test per
+/// case with the default region innermost. The scf.if ops are legalized by
+/// IfOpLowering afterwards.
+///
+/// `index` is 32 bits wide on wasm32. A selector produced by
+/// `arith.index_castui` of a wider integer (the form lift-cf-to-scf emits for
+/// cf.switch) is therefore compared in its original integer type; comparing
+/// the truncated index would let distinct 64-bit values select the same case.
+struct IndexSwitchOpLowering : public OpConversionPattern<scf::IndexSwitchOp> {
+  using OpConversionPattern<scf::IndexSwitchOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(scf::IndexSwitchOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Value selector = getUncastSelector(op);
+
+    Block *defaultBlock = &op.getDefaultBlock();
+    if (op.getNumCases() == 0) {
+      auto yield = cast<scf::YieldOp>(defaultBlock->getTerminator());
+      SmallVector<Value> yielded(yield.getOperands());
+      rewriter.eraseOp(yield);
+      rewriter.inlineBlockBefore(defaultBlock, op);
+      rewriter.replaceOp(op, yielded);
+      return success();
+    }
+
+    SmallVector<Value> results;
+    for (unsigned caseIndex = 0; caseIndex < op.getNumCases(); ++caseIndex) {
+      Value matches =
+          createCaseTest(rewriter, loc, selector, op.getCases()[caseIndex]);
+      auto ifOp = scf::IfOp::create(rewriter, loc, op.getResultTypes(), matches,
+                                    /*addThenBlock=*/true,
+                                    /*addElseBlock=*/true);
+      if (caseIndex == 0)
+        results.assign(ifOp.result_begin(), ifOp.result_end());
+      else
+        scf::YieldOp::create(rewriter, loc, ifOp.getResults());
+
+      Block *thenBlock = &ifOp.getThenRegion().front();
+      rewriter.inlineBlockBefore(&op.getCaseBlock(caseIndex), thenBlock,
+                                 thenBlock->end());
+      rewriter.setInsertionPointToEnd(&ifOp.getElseRegion().front());
+    }
+    Block *innermostElse = rewriter.getInsertionBlock();
+    rewriter.inlineBlockBefore(defaultBlock, innermostElse,
+                               innermostElse->end());
+
+    rewriter.replaceOp(op, results);
+    return success();
+  }
+
+private:
+  static Value getUncastSelector(scf::IndexSwitchOp op) {
+    Value selector = op.getArg();
+    auto cast = selector.getDefiningOp<arith::IndexCastUIOp>();
+    if (cast && isa<IntegerType>(cast.getIn().getType()))
+      return cast.getIn();
+    return selector;
+  }
+
+  static Value createCaseTest(OpBuilder &builder, Location loc, Value selector,
+                              int64_t caseValue) {
+    Type type = selector.getType();
+    if (isa<IndexType>(type)) {
+      Value caseConstant =
+          arith::ConstantIndexOp::create(builder, loc, caseValue);
+      return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                   selector, caseConstant);
+    }
+    unsigned width = cast<IntegerType>(type).getWidth();
+    bool isRepresentable = width >= 64 || llvm::isUIntN(width, caseValue);
+    if (!isRepresentable)
+      return arith::ConstantIntOp::create(builder, loc, false, 1);
+    Value caseConstant = arith::ConstantOp::create(
+        builder, loc,
+        builder.getIntegerAttr(type, APInt(width, caseValue, /*isSigned=*/false,
+                                           /*implicitTrunc=*/true)));
+    return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                 selector, caseConstant);
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// ExecuteRegionOp Lowering
+//===----------------------------------------------------------------------===//
+
+struct ExecuteRegionOpLowering
+    : public OpConversionPattern<scf::ExecuteRegionOp> {
+  using OpConversionPattern<scf::ExecuteRegionOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(scf::ExecuteRegionOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    if (!op.getRegion().hasOneBlock())
+      return rewriter.notifyMatchFailure(
+          op, "execute_region with unstructured control flow; run "
+              "lift-cf-to-scf first");
+
+    Block *currentBlock = rewriter.getInsertionBlock();
+    Block *afterBlock =
+        rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
+    for (Type resultType : op.getResultTypes())
+      afterBlock->addArgument(getTypeConverter()->convertType(resultType), loc);
+
+    rewriter.setInsertionPointToEnd(currentBlock);
+    auto blockOp =
+        wasmssa::BlockOp::create(rewriter, loc,
+                                 /*inputs=*/ValueRange{}, afterBlock);
+    Block *body = blockOp.createBlock();
+    rewriter.inlineBlockBefore(&op.getRegion().front(), body, body->end());
+
     rewriter.replaceOp(op, afterBlock->getArguments());
     return success();
   }
@@ -639,8 +782,9 @@ struct YieldOpLowering : public OpConversionPattern<scf::YieldOp> {
 void populateWAMIConvertScfPatterns(TypeConverter &typeConverter,
                                     RewritePatternSet &patterns) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<IfOpLowering, ForOpLowering, WhileOpLowering, YieldOpLowering>(
-      typeConverter, context);
+  patterns.add<IfOpLowering, ForOpLowering, WhileOpLowering, YieldOpLowering,
+               IndexSwitchOpLowering, ExecuteRegionOpLowering>(typeConverter,
+                                                               context);
 }
 
 } // namespace mlir::wami
