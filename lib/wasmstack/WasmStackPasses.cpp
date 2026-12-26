@@ -56,6 +56,8 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
     if (walker.getValuesNeedingLocals().contains(v))
       plan.requireLocal(v);
 
+  plan.emittedAtUse = walker.getOpsEmittedAtUse();
+
   // Conservatively materialize all block arguments as locals.
   allocateLocalsForBlockArgsOrdered(funcOp.getBody(), plan.needsLocal,
                                     plan.localOrder);
@@ -546,7 +548,7 @@ public:
       }
 
       // Emit WasmStack function
-      WasmStackEmitter emitter(builder, allocator);
+      WasmStackEmitter emitter(builder, allocator, plan.emittedAtUse);
       emitter.emitFunction(funcOp);
       if (emitter.hasFailed()) {
         signalPassFailure();

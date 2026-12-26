@@ -51,6 +51,10 @@ class WasmStackEmitter {
   OpBuilder &builder;
   const LocalAllocator &allocator;
 
+  /// Operand-free definitions that are skipped where they stand and emitted
+  /// when their user fetches its operands.
+  const DenseSet<Operation *> &emittedAtUse;
+
   /// SSA values that live on the WebAssembly operand stack of the frame being
   /// emitted, bottom first. Only values without a local are tracked.
   SmallVector<Value> valueStack;
@@ -84,8 +88,9 @@ public:
     Reinterpret,
   };
 
-  WasmStackEmitter(OpBuilder &builder, const LocalAllocator &allocator)
-      : builder(builder), allocator(allocator) {}
+  WasmStackEmitter(OpBuilder &builder, const LocalAllocator &allocator,
+                   const DenseSet<Operation *> &emittedAtUse)
+      : builder(builder), allocator(allocator), emittedAtUse(emittedAtUse) {}
 
   /// Emit a WasmStack function from a WasmSSA function
   FuncOp emitFunction(wasmssa::FuncOp srcFunc);
@@ -112,6 +117,9 @@ private:
   /// stack-resident value is taken where it is, a local-backed one is pushed
   /// with local.get.
   void emitOperandIfNeeded(Value value);
+
+  /// Emit a definition from `emittedAtUse` at the point its user needs it.
+  void emitAtUse(Operation *defOp);
 
   /// Pushes a local, folding a directly preceding local.set of the same local
   /// into a local.tee.

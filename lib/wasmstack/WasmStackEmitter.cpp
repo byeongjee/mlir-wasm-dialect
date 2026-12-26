@@ -263,7 +263,7 @@ void WasmStackEmitter::fail(Operation *op, StringRef message) {
 
 void WasmStackEmitter::emitOperation(Operation *op) {
   finishInstruction();
-  if (failed)
+  if (failed || emittedAtUse.contains(op))
     return;
   currentOp = op;
 

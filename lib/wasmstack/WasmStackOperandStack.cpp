@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "wasmstack/WasmConstUtils.h"
 #include "wasmstack/WasmStackEmitter.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -69,7 +70,14 @@ void WasmStackEmitter::emitOperandIfNeeded(Value value) {
     return;
   }
 
-  if (Operation *defOp = value.getDefiningOp()) {
+  Operation *defOp = value.getDefiningOp();
+  if (defOp && emittedAtUse.contains(defOp)) {
+    emitAtUse(defOp);
+    pushedLocalOperand = true;
+    return;
+  }
+
+  if (defOp) {
     fail(defOp, "value is neither on stack nor local-backed");
     return;
   }
@@ -80,6 +88,29 @@ void WasmStackEmitter::emitOperandIfNeeded(Value value) {
   }
   fail(builder.getBlock()->getParentOp(),
        "operand is neither on stack nor local-backed");
+}
+
+void WasmStackEmitter::emitAtUse(Operation *defOp) {
+  Location loc = defOp->getLoc();
+  if (auto constOp = dyn_cast<wasmssa::ConstOp>(defOp)) {
+    if (::mlir::failed(
+            emitWasmStackConst(builder, loc, constOp.getValueAttr())))
+      fail(defOp, "unsupported wasmssa.const type");
+    return;
+  }
+  if (auto localGetOp = dyn_cast<wasmssa::LocalGetOp>(defOp)) {
+    int idx = allocator.getLocalIndex(localGetOp.getLocalVar());
+    if (idx < 0) {
+      fail(defOp, "source local.get references a value without allocated "
+                  "local");
+      return;
+    }
+    LocalGetOp::create(builder, loc, static_cast<uint32_t>(idx),
+                       allocator.getLocalType(static_cast<unsigned>(idx)));
+    return;
+  }
+  failInternal("only constants and reads of never-written locals can be "
+               "emitted at their use");
 }
 
 void WasmStackEmitter::finishInstruction() {

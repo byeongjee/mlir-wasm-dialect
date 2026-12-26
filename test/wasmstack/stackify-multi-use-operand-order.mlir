@@ -27,7 +27,6 @@ wasmssa.func @multi_use_rhs(%p_ref: !wasmssa<local ref to i32>) -> i32 {
 // CHECK:         wasmstack.local.get 0 : i32
 // CHECK-NEXT:    wasmstack.local.set [[OLD:[0-9]+]] : i32
 // CHECK-NEXT:    wasmstack.i32.const 9
-// CHECK-NEXT:    wasmstack.local.tee {{[0-9]+}} : i32
 // CHECK-NEXT:    wasmstack.local.set 0 : i32
 // CHECK-NEXT:    wasmstack.local.get [[OLD]] : i32
 // CHECK-NEXT:    wasmstack.return
@@ -36,4 +35,26 @@ wasmssa.func @read_of_written_local(%x_ref: !wasmssa<local ref to i32>) -> i32 {
   %nine = wasmssa.const 9 : i32
   wasmssa.local_set %x_ref : ref to i32 to %nine : i32
   wasmssa.return %old : i32
+}
+
+// A constant that follows an operand read from a local is emitted at the
+// call, after that read. Repeating it does not change that: a clone left on
+// the stack ahead of the call would end up below the first argument.
+
+// CHECK-LABEL: wasmstack.func @repeated_constant_after_local_operand
+// CHECK:         wasmstack.i32.store
+// CHECK-NEXT:    wasmstack.local.get [[Q:[0-9]+]] : i32
+// CHECK-NEXT:    wasmstack.i32.const 1
+// CHECK-NEXT:    wasmstack.i32.const 1
+// CHECK-NEXT:    wasmstack.i32.const 1
+// CHECK-NEXT:    wasmstack.call @take4
+wasmssa.import_func "take4" from "env" as @take4 : (i32, i32, i32, i32) -> i32
+wasmssa.func @repeated_constant_after_local_operand(%p_ref: !wasmssa<local ref to i32>) -> i32 {
+  %p = wasmssa.local_get %p_ref : ref to i32
+  %one = wasmssa.const 1 : i32
+  %zero = wasmssa.const 0 : i32
+  %q = wami.load %p : i32
+  wami.store %q, %zero : i32
+  %r = wasmssa.call @take4(%q, %one, %one, %one) : (i32, i32, i32, i32) -> i32
+  wasmssa.return %r : i32
 }

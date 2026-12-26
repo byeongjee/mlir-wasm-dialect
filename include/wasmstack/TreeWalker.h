@@ -41,6 +41,11 @@ class TreeWalker {
   /// Deterministic insertion order for local allocation.
   SmallVector<Value> localOrder;
 
+  /// Private clones of cheap definitions that feed an operand which follows
+  /// an operand read from a local. Emitting them where they stand would put
+  /// them below that operand on the stack.
+  DenseSet<Operation *> emittedAtUse;
+
   /// Multi-use cheap definitions whose uses were given private clones.
   llvm::SmallSetVector<Operation *, 8> rematerializedOriginals;
 
@@ -55,6 +60,10 @@ public:
 
   /// Get stable insertion order for local-backed values.
   ArrayRef<Value> getLocalOrder() const { return localOrder; }
+
+  const DenseSet<Operation *> &getOpsEmittedAtUse() const {
+    return emittedAtUse;
+  }
 
   /// Check if an operation has been stackified
   bool isStackified(Operation *op) const { return stackifiedOps.contains(op); }
@@ -75,6 +84,10 @@ public:
 private:
   /// Check if defOp can be stackified (moved immediately before useOp)
   bool canStackify(Operation *defOp, Operation *useOp);
+
+  /// Give operand `operandIdx` of `op` a private clone of its cheap
+  /// definition and return the clone.
+  Operation *rematerializeOperand(Operation *op, unsigned operandIdx);
 
   /// Mark value as local-only and keep deterministic ordering.
   void requireLocal(Value value);

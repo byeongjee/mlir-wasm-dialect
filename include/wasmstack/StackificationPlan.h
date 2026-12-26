@@ -29,6 +29,11 @@ struct StackificationPlan {
   /// Deterministic insertion order for local allocation.
   SmallVector<Value> localOrder;
 
+  /// Cheap operand-free definitions that are not emitted where they stand but
+  /// at their single use, so that they land on the stack above the operands
+  /// the user reads from locals before them.
+  DenseSet<Operation *> emittedAtUse;
+
   /// Require local-only materialization.
   void requireLocal(Value v) {
     if (needsLocal.insert(v).second)

@@ -147,25 +147,18 @@ void TreeWalker::processOperation(Operation *op) {
     // If any earlier operand must be materialized on-demand, this operand must
     // also be on-demand. Otherwise this operand could be pre-emitted and appear
     // below earlier operands on the stack, breaking ordered semantics.
-    //
-    // Exception: a repeated operand (`%x, %x`) is pushed right after its
-    // first occurrence either way.
-    if (requireOnDemand && !hasEarlierEquivalent) {
-      requireLocal(operand);
+    if (requireOnDemand) {
+      if (shouldRematerialize(defOp))
+        emittedAtUse.insert(rematerializeOperand(op, i));
+      else
+        requireLocal(operand);
       continue;
     }
 
     // Already stackified operations need special handling for additional uses
     if (stackifiedOps.contains(defOp)) {
-      if (shouldRematerialize(defOp)) {
-        // Clone cheap ops for additional uses (e.g., second use of same
-        // const)
-        OpBuilder builder(op);
-        Operation *clone = builder.clone(*defOp);
-        op->setOperand(i, clone->getResult(0));
-        stackifiedOps.insert(clone);
-        processOperation(clone);
-      }
+      if (shouldRematerialize(defOp))
+        stackifiedOps.insert(rematerializeOperand(op, i));
       continue;
     }
 
@@ -178,18 +171,24 @@ void TreeWalker::processOperation(Operation *op) {
       // Recursively process the moved operation's operands
       processOperation(defOp);
     } else if (shouldRematerialize(defOp)) {
-      // The original stays where it is: an earlier use that has to read it
-      // from a local still needs the definition to dominate it.
-      OpBuilder builder(op);
-      Operation *clone = builder.clone(*defOp);
-      op->setOperand(i, clone->getResult(0));
-      stackifiedOps.insert(clone);
-      rematerializedOriginals.insert(defOp);
-      processOperation(clone);
+      stackifiedOps.insert(rematerializeOperand(op, i));
     } else {
       requireLocal(operand);
     }
   }
+}
+
+Operation *TreeWalker::rematerializeOperand(Operation *op,
+                                            unsigned operandIdx) {
+  // The original stays where it is: an earlier use that has to read it from
+  // a local still needs the definition to dominate it.
+  Operation *original = op->getOperand(operandIdx).getDefiningOp();
+  OpBuilder builder(op);
+  Operation *clone = builder.clone(*original);
+  op->setOperand(operandIdx, clone->getResult(0));
+  rematerializedOriginals.insert(original);
+  processOperation(clone);
+  return clone;
 }
 
 void TreeWalker::eraseDeadRematerializedOps() {
