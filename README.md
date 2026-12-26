@@ -14,7 +14,9 @@ Abstraction](https://arxiv.org/abs/2506.16048).
 - `wasm-emit`: MLIR-to-Wasm binary tool
 - `include/Coro`, `lib/Coro`: coroutine intrinsics and passes
 - `include/CIRToCore`, `lib/CIRToCore`: ClangIR frontend (`convert-cir-to-core`),
-  built only with `-DWAMI_ENABLE_CIR=ON`
+  built only with `-DWAMI_ENABLE_CIR=ON`; see
+  [docs/clangir-frontend.md](docs/clangir-frontend.md)
+- `llvm-patches`: patches to Clang that the ClangIR frontend needs
 - `benchmark/polybench`: benchmark scripts
 - `toolchain/local-executor`, `toolchain/mcu-wasm-executor`, `toolchain/wasmtime-executor`: runtime harnesses
 - `toolchain/wasi-executor`: runs WASI command modules on Node.js (`node:wasi`)
@@ -43,24 +45,11 @@ cmake -G Ninja -S . -B build \
 cmake --build build --target check-wasm
 ```
 
-The ClangIR frontend is optional. It needs an LLVM built with
-`-DLLVM_ENABLE_PROJECTS="clang;mlir" -DCLANG_ENABLE_CIR=ON`; add
-`-DWAMI_ENABLE_CIR=ON -DClang_DIR=$PREFIX/lib/cmake/clang` to the configure
-command above. `wasm-opt` then parses ClangIR, offers the upstream ClangIR
-passes (`--cir-flatten-cfg` and others) and `--convert-cir-to-core`, which
-converts flattened ClangIR to core MLIR dialects and the linear-memory
-operations of the WAMI dialect.
-
-ClangIR does not support wasm32 without the patches in `llvm-patches`. They fix
-crashes, rejected programs and one miscompilation (pointers to variable-length
-arrays), and apply to llvm-project commit
-`458bdffae4feb4c097575a285639e66da005c982`. Apply them in order before building
-Clang:
-
-```sh
-cd $LLVM_PROJECT
-for patch in $WASM_DIALECT/llvm-patches/*.patch; do git apply "$patch"; done
-```
+The ClangIR frontend, which compiles C, is optional: it needs an LLVM build that
+includes Clang with ClangIR and the patches in `llvm-patches`, and
+`-DWAMI_ENABLE_CIR=ON` in the configure command above. See
+[docs/clangir-frontend.md](docs/clangir-frontend.md) for the build, the pass
+pipeline, the current results and the limitations.
 
 ## Test
 
