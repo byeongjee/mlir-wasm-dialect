@@ -1,0 +1,185 @@
+# ClangIR Frontend
+
+The ClangIR frontend compiles C to WebAssembly without LLVM IR. Clang emits
+[ClangIR](https://github.com/llvm/llvm-project/tree/main/clang/lib/CIR) (CIR), `wasm-opt` converts
+it to core MLIR dialects plus the linear-memory operations of the `wami`
+dialect, and the WAMI backend compiles the result. The output is a relocatable
+object that is linked against wasi-libc.
+
+It is an optional part of this project, built with `-DWAMI_ENABLE_CIR=ON`.
+
+## Pipeline
+
+`wami cc --frontend=cir` runs these tools, the first three once per source
+file:
+
+| Stage | Command | Output |
+|---|---|---|
+| `clang-cir` | `clang --target=wasm32-wasip1 --sysroot=... -O0 -fclangir -emit-cir` | `.cir` |
+| `wasm-opt` | `wasm-opt --pass-pipeline=...` (passes below) | `.wasmstack.mlir` |
+| `wasm-emit` | `wasm-emit --mlir-to-wasm --relocatable` | `.o` |
+| `wasm-ld` | `wasm-ld` from wasi-sdk with `crt1-command.o`, libc and the compiler-rt builtins | `.wasm` |
+
+`wasm-opt` runs the following passes in this order. `CIR_TO_WASMSTACK` in
+`scripts/wami/pipelines.py` defines the sequence and explains its ordering
+constraints.
+
+ClangIR to core dialects (the `cir-*` passes are part of Clang):
+
+1. `cir-hoist-allocas`: moves fixed-size allocas to the function entry, so that
+   a jump past a declaration cannot leave uses undominated.
+2. `cir-flatten-cfg`: replaces structured ClangIR control flow by basic blocks.
+3. `cir-goto-solver`: replaces `goto` by branches.
+4. `cir-fold-empty-branches`: removes blocks that only branch.
+5. `erase-unreachable-blocks`: erases unreachable blocks, which dialect
+   conversion does not visit.
+6. `convert-cir-to-core` (`lib/CIRToCore`): converts flat ClangIR to `func`,
+   `arith`, `math`, `cf`, `ub` and `wami` operations, with function signatures
+   lowered to the wasm32 C ABI.
+
+Structured control flow:
+
+7. `erase-unreachable-blocks`: `lift-cf-to-scf` rejects unreachable blocks.
+8. `lift-cf-to-scf`: lifts the control-flow graph to `scf`.
+9. `canonicalize`: removes most of the values the lift introduces.
+
+Legalization to what WebAssembly supports (`lib/Transforms`):
+
+10. `ub-poison-to-zero`: replaces poison by zero.
+11. `expand-f128`: expands `long double` to two `i64` and soft-float calls.
+12. `expand-wide-ints`: expands integers of 65 to 128 bits to two `i64`.
+13. `legalize-int-widths`: rewrites the remaining integers of unusual widths to
+    `i32` or `i64`.
+14. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`.
+15. `wami-lower-frame`: lowers stack allocations to stack pointer arithmetic.
+
+WAMI backend:
+
+16. `wami-convert-scf`, `wami-convert-arith`, `wami-convert-math`,
+    `wami-convert-func`: convert each dialect to WasmSSA and `wami`.
+17. `reconcile-unrealized-casts`: removes the casts the conversions leave.
+18. `convert-to-wasmstack`: stackifies WasmSSA into the `wasmstack` dialect.
+19. `verify-wasmstack`: checks stack balance and types.
+
+## Build LLVM with ClangIR
+
+The frontend needs an LLVM/MLIR install that also contains Clang with ClangIR.
+It is built from the `LLVM_COMMIT` pinned in
+`.github/workflows/build-and-test.yml`, with the patches in `llvm-patches`
+applied. The patches fix crashes, rejected programs and one miscompilation
+(differences of pointers to variable-length arrays) in ClangIR for wasm32. Each
+patch file describes its change.
+
+`$WAMI` is this repository, `$PREFIX` the install directory:
+
+```sh
+git clone https://github.com/byeongjee/llvm-project
+cd llvm-project
+git checkout 458bdffae4feb4c097575a285639e66da005c982
+for patch in "$WAMI"/llvm-patches/*.patch; do git apply "$patch"; done
+
+cmake -G Ninja -S llvm -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+  -DLLVM_ENABLE_PROJECTS="clang;mlir" \
+  -DCLANG_ENABLE_CIR=ON \
+  -DLLVM_TARGETS_TO_BUILD="host;WebAssembly" \
+  -DLLVM_ENABLE_ASSERTIONS=ON \
+  -DLLVM_ENABLE_ZLIB=OFF \
+  -DLLVM_ENABLE_ZSTD=OFF \
+  -DLLVM_INSTALL_UTILS=ON
+cmake --build build --target install
+```
+
+Later patches depend on earlier ones, so apply them in the order of their
+numbers, as the loop does.
+
+## Build WAMI
+
+```sh
+cd "$WAMI"
+cmake -G Ninja -S . -B build \
+  -DWAMI_ENABLE_CIR=ON \
+  -DMLIR_DIR="$PREFIX/lib/cmake/mlir" \
+  -DClang_DIR="$PREFIX/lib/cmake/clang" \
+  -DLLVM_EXTERNAL_LIT=/path/to/llvm-project/build/bin/llvm-lit \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --build build --target check-wasm
+```
+
+Configuration fails if Clang was built without `CLANG_ENABLE_CIR`. The build
+directory must be `build` in the repository, where `wami` looks for `wasm-opt`
+and `wasm-emit`. The tests in `test/CIRToCore` are reported as unsupported in a
+build without `WAMI_ENABLE_CIR`.
+
+## Compile and Run a C Program
+
+This needs [uv](https://docs.astral.sh/uv/),
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk) (25 is the version tested)
+and Node.js:
+
+```sh
+export WASI_SDK_PATH=/path/to/wasi-sdk
+export WAMI_CIR_CLANG="$PREFIX/bin/clang"
+uv run wami cc hello.c -o out/hello.wasm --frontend=cir
+node toolchain/wasi-executor/run_wasi.mjs out/hello.wasm
+```
+
+The intermediate files of each stage (`hello.hello.cir`,
+`hello.hello.wasmstack.mlir`, `hello.hello.o`) are written next to the output.
+`--cflags` replaces the default compiler flags (`-O0`), and `-l` links a library
+of the wasi-sdk sysroot. `--frontend=llvm` compiles the same program with
+wasi-sdk's clang.
+
+| Variable | Meaning |
+|---|---|
+| `WASI_SDK_PATH` | wasi-sdk install. Required by both frontends. |
+| `WAMI_CIR_CLANG` | Clang built with ClangIR. |
+| `LLVM_BIN_DIR`, `MLIR_DIR` | Searched in this order for `clang` if `WAMI_CIR_CLANG` is unset: `$LLVM_BIN_DIR`, then the `bin` directory of the install that contains `$MLIR_DIR`. `PATH` is not searched. |
+| `WASM_LD_BIN` | Replaces wasi-sdk's `wasm-ld`. |
+
+## Run the GCC Torture Tests
+
+`wami torture` compiles and runs GCC's `gcc.c-torture/execute` suite. A run of
+the LLVM frontend serves as the baseline of the ClangIR run:
+
+```sh
+SUITE=/path/to/gcc/gcc/testsuite/gcc.c-torture/execute
+uv run wami torture "$SUITE" --frontend=llvm -j4
+uv run wami torture "$SUITE" --frontend=cir -j4 \
+  --baseline results/torture/llvm.json
+```
+
+Each run writes `results/torture/<frontend>.json` and
+`results/torture/<frontend>.summary.txt`, which groups the failures by stage and
+diagnostic. With `--baseline`, the command lists the tests that pass in the
+baseline but not in this run, and exits with 1 if there are any. Useful options:
+
+- `--filter '2000*'`: run only the tests whose names match. Repeatable.
+- `--only-from <report>`: rerun only the tests that failed in an earlier report.
+- `--work-dir <dir>`: keep the intermediate files and modules of every test.
+
+### Results
+
+At `-O0`, with GCC commit `cf12239e7a30` (1840 tests) and wasi-sdk 25,
+wasi-sdk's clang passes 1717 tests. The ClangIR frontend passes 1715 of these.
+The other two, `20210505-1` and `pr56982`, need `setjmp` and `longjmp`.
+
+## Limitations
+
+- Only `-O0` is exercised. Other flags are passed to Clang, but neither the
+  torture runs nor the lit tests cover them.
+- `setjmp` and `longjmp` are rejected. Clang lowers them to WebAssembly exception
+  handling, which this frontend does not do.
+- Integers wider than 128 bits are not supported. Clang already rejects
+  `_BitInt(N)` with N > 128 for wasm32.
+- GNU vectors are passed and returned by value through memory, like large
+  structs. Clang passes one WebAssembly parameter per element, so functions with
+  vectors in their signature cannot be called across objects compiled by the two
+  compilers. No wasi-libc function has such a signature.
+- Atomic operations are lowered to plain memory accesses, because the modules
+  are single-threaded.
+- Inline assembly is supported only with an empty template.
+- Other unsupported constructs stop `convert-cir-to-core` with an error that
+  names them.
