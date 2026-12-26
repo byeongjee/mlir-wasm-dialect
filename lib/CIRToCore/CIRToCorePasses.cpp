@@ -31,6 +31,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertVarArgs.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVectors.h"
 #include "CIRToCore/LabelAddresses.h"
+#include "CIRToCore/LoopCarriedAggregates.h"
 #include "CIRToCore/OverflowOperands.h"
 #include "CIRToCore/ProgramEntry.h"
 #include "CIRToCore/StaticInitialization.h"
@@ -127,6 +128,8 @@ public:
       signalPassFailure();
       return;
     }
+    copyLoopCarriedAggregates(module, context.getLayout());
+
     ConversionTarget target(getContext());
     target.addIllegalDialect<cir::CIRDialect>();
     target.markUnknownOpDynamicallyLegal([](Operation *) { return true; });
