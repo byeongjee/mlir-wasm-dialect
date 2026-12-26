@@ -158,4 +158,80 @@ def ReassociateAdditions : Pass<"reassociate-additions", "ModuleOp"> {
   ];
 }
 
+def UbPoisonToZero : Pass<"ub-poison-to-zero", "ModuleOp"> {
+  let summary = "Replace ub.poison by a zero constant of its type";
+  let description = [{
+    Replaces every ub.poison of integer, index or floating-point type by an
+    arith.constant zero of the same type. Any value is a valid refinement of
+    poison, so this is always sound; it frees later legalization passes and
+    backends from having to model poison. Poison of any other type is an error.
+
+    Run it after the canonicalization that follows lift-cf-to-scf: until then
+    poison is what lets canonicalize drop the dead values the lift threads
+    through region results.
+  }];
+  let dependentDialects = ["arith::ArithDialect"];
+}
+
+def ScfIndexSwitchToIf : Pass<"scf-index-switch-to-if", "ModuleOp"> {
+  let summary = "Lower scf.index_switch to a chain of nested scf.if";
+  let description = [{
+    Rewrites
+      %r = scf.index_switch %flag -> T case 3 { A } case 7 { B } default { D }
+    into
+      %r = scf.if (%flag == 3) -> T { A } else {
+             %n = scf.if (%flag == 7) -> T { B } else { D }
+             scf.yield %n
+           }
+    Cases are tested in their textual order and the default region is the
+    innermost else. A switch without cases is replaced by its default region.
+
+    When the flag is `arith.index_castui %x : iN to index` with N <= 64 (the
+    form lift-cf-to-scf produces), the comparisons are done on %x in iN, so no
+    index-typed value is needed at run time. The cast zero-extends, hence a
+    case value outside [0, 2^N) can never be selected and its region is
+    dropped.
+  }];
+  let dependentDialects = ["arith::ArithDialect", "scf::SCFDialect"];
+}
+
+def LegalizeIntWidths : Pass<"legalize-int-widths", "ModuleOp"> {
+  let summary = "Rewrite integers of unusual widths to i32/i64";
+  let description = [{
+    Rewrites every scalar integer type iN with 1 < N < 32 to i32 and with
+    32 < N < 64 to i64. i1, i32, i64, wider integers, and integers nested in
+    other types (vectors, memrefs, ...) are left alone.
+
+    Invariant: a value of original type iN is held zero-extended in its
+    container, i.e. all bits at positions >= N are zero. Operations whose
+    result could violate the invariant are followed by a mask, and operations
+    that interpret their operands as signed first sign-extend them inside the
+    container. Unsigned consumers, equality, calls and control flow can
+    therefore use the container value directly.
+
+    Covered: arith (including the i1 forms a 0/1 representation gets wrong:
+    addi/subi/muli/minsi/maxsi, signed cmpi, extsi, sitofp, index_cast,
+    trunci and fptosi/fptoui to i1), math.ctlz/cttz/ctpop/absi, ub.poison,
+    func.func/call/call_indirect/constant/return, cf branches and block
+    arguments, scf.if/while/index_switch/execute_region and their
+    terminators, and wami.load/wami.store, which become container-typed
+    accesses with an explicit `mem_bits` width.
+
+    Errors (the pass fails instead of guessing): narrow integers in the
+    signature of a function that is not a private definition, since the
+    extension of arguments and results is an ABI decision the frontend has to
+    make; and any operation not listed above that still has a narrow integer
+    operand, result or region argument.
+  }];
+  let dependentDialects = [
+    "arith::ArithDialect",
+    "cf::ControlFlowDialect",
+    "func::FuncDialect",
+    "math::MathDialect",
+    "scf::SCFDialect",
+    "ub::UBDialect",
+    "wami::WAMIDialect"
+  ];
+}
+
 #endif // TRANSFORMS_PASSES

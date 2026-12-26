@@ -3,16 +3,21 @@ add_mlir_dialect_library(
   AffineAccumulatorPromotion.cpp
   AffineSimplifyIf.cpp
   HoistFromScfIf.cpp
+  LegalizeIntWidths.cpp
   LoopAccumulatorPromotion.cpp
   ReassociateAdditions.cpp
   ReassociateReductions.cpp
   SimplifyRemainder.cpp
+  ScfIndexSwitchToIf.cpp
   ScfLoopUnroll.cpp
   StrengthReduce.cpp
+  UbPoisonToZero.cpp
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/Transforms
   DEPENDS
   MLIRTransformsPassesIncGen
+  MLIRWAMIAttrsIncGen
+  MLIRWAMIOpsIncGen
   LINK_LIBS
   PUBLIC
   MLIRIR
@@ -24,4 +29,11 @@ add_mlir_dialect_library(
   MLIRMemRefDialect
   MLIRSCFDialect
   MLIRSCFUtils
-  MLIRPass)
+  MLIRPass
+  MLIRControlFlowDialect
+  MLIRFuncTransforms
+  MLIRMathDialect
+  MLIRSCFTransforms
+  MLIRTransformUtils
+  MLIRUBDialect
+  MLIRWAMI)
