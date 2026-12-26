@@ -47,9 +47,6 @@ FuncOpLowering::rejectUnsupportedProperties(cir::FuncOp op) const {
     return unsupported(loc, "function alias @" + op.getSymName());
   if (op.getGlobalDtorPriority())
     return unsupported(loc, "destructor function @" + op.getSymName());
-  if (!op.isDeclaration() && op.getFunctionType().isVarArg())
-    return unsupported(loc,
-                       "definition of variadic function @" + op.getSymName());
   return success();
 }
 

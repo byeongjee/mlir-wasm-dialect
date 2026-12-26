@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CIRToCore/ConversionPatterns/CIRConvertCalls.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertVarArgs.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
 #include "CIRToCore/ConversionPatterns/MemoryAccess.h"
 #include "CIRToCore/ConversionPatterns/PassedValues.h"
@@ -100,10 +101,8 @@ CallOpLowering::lowerArguments(cir::CallOp op, cir::FuncType calledType,
   size_t fixedCount = signature->parameters.size();
   if (arguments.size() < fixedCount)
     return unsupported(loc, "call with fewer arguments than parameters");
-  if (arguments.size() > fixedCount)
-    return unsupported(loc, signature->isVariadic
-                                ? "variadic arguments in a call"
-                                : "call with more arguments than parameters");
+  if (arguments.size() > fixedCount && !signature->isVariadic)
+    return unsupported(loc, "call with more arguments than parameters");
 
   LoweredCall call;
   call.signature = *signature;
@@ -115,8 +114,15 @@ CallOpLowering::lowerArguments(cir::CallOp op, cir::FuncType calledType,
     if (Value passed =
             createPassedValue(context, builder, loc, passing, argument))
       call.arguments.push_back(passed);
-  if (call.signature.isVariadic)
-    call.arguments.push_back(createAddressConstant(builder, loc, 0));
+  if (call.signature.isVariadic) {
+    FailureOr<Value> buffer = createVariadicBuffer(
+        context, builder, loc,
+        TypeRange(op.getArgOperands().getTypes()).drop_front(fixedCount),
+        arguments.drop_front(fixedCount));
+    if (failed(buffer))
+      return failure();
+    call.arguments.push_back(*buffer);
+  }
   return call;
 }
 

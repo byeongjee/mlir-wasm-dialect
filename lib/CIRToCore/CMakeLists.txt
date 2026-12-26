@@ -14,6 +14,7 @@ add_mlir_dialect_library(
   ConversionPatterns/CIRConvertFunc.cpp
   ConversionPatterns/CIRConvertGlobals.cpp
   ConversionPatterns/CIRConvertMemory.cpp
+  ConversionPatterns/CIRConvertVarArgs.cpp
   ConversionPatterns/ConversionUtils.cpp
   ConversionPatterns/MemoryAccess.cpp
   ConversionPatterns/PassedValues.cpp

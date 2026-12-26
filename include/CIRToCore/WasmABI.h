@@ -72,6 +72,10 @@ public:
 
   FailureOr<ValuePassing> classifyArgument(Type type, Location loc) const;
   FailureOr<ValuePassing> classifyResult(Type type, Location loc) const;
+  /// Classifies an argument that travels in the buffer of a variadic call; its
+  /// wasm-level value is what the buffer holds.
+  FailureOr<ValuePassing> classifyVariadicArgument(Type type,
+                                                   Location loc) const;
 
   FailureOr<LoweredSignature> lowerSignature(cir::FuncType type,
                                              Location loc) const;

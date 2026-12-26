@@ -100,6 +100,13 @@ FailureOr<ValuePassing> WasmABI::classifyValue(Type type, Location loc) const {
   return classifyScalar(type, loc);
 }
 
+/// The callee reads a transparent union out of the buffer like any other
+/// union, so the caller must not pass it as its first member either.
+FailureOr<ValuePassing> WasmABI::classifyVariadicArgument(Type type,
+                                                          Location loc) const {
+  return classifyValue(type, loc);
+}
+
 static bool needsTwoWasmValues(Type abiType) {
   if (auto integer = dyn_cast<IntegerType>(abiType))
     return integer.getWidth() > 64;

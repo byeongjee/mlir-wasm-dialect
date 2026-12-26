@@ -10,36 +10,23 @@ cir.func @needs_a_wasm32_data_layout(%a: !s32i) -> !s32i {
 
 // -----
 
-!s32i = !cir.int<s, 32>
-module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-// expected-error@+2 {{convert-cir-to-core: unsupported definition of variadic function @variadic_definition}}
-// expected-error@+1 {{failed to legalize operation 'cir.func'}}
-cir.func @variadic_definition(%a: !s32i, ...) {
-  cir.return
-}
-}
-
-// -----
-
-!s8i = !cir.int<s, 8>
-!s32i = !cir.int<s, 32>
-module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.func private @printf(!cir.ptr<!s8i>, ...) -> !s32i
-cir.func @variadic_arguments(%format: !cir.ptr<!s8i>, %a: !s32i) {
-// expected-error@+2 {{convert-cir-to-core: unsupported variadic arguments in a call}}
-// expected-error@+1 {{failed to legalize operation 'cir.call'}}
-  %0 = cir.call @printf(%format, %a) : (!cir.ptr<!s8i>, !s32i) -> !s32i
-  cir.return
-}
-}
-
-// -----
-
 !rec_H = !cir.struct<"H" {data !cir.f16}>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
 // expected-error@+2 {{convert-cir-to-core: unsupported type '!cir.f16' in a function signature}}
 // expected-error@+1 {{failed to legalize operation 'cir.func'}}
 cir.func private @half_precision_in_a_record(!rec_H)
+}
+
+// -----
+
+!void = !cir.void
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @va_start_without_variadic_arguments(%ap: !cir.ptr<!cir.ptr<!void>>) {
+// expected-error@+2 {{convert-cir-to-core: unsupported va_start in a function without variadic arguments}}
+// expected-error@+1 {{failed to legalize operation 'cir.va_start'}}
+  cir.va_start %ap : !cir.ptr<!cir.ptr<!void>>
+  cir.return
+}
 }
 
 // -----
