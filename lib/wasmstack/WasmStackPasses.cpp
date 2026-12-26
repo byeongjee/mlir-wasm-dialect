@@ -49,6 +49,7 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
   UseCountAnalysis useCount(funcOp.getBody());
   TreeWalker walker(useCount);
   walker.processRegion(funcOp.getBody());
+  walker.eraseDeadRematerializedOps();
 
   // Preserve deterministic order from the tree walk.
   for (Value v : walker.getLocalOrder())

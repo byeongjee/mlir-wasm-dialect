@@ -22,6 +22,7 @@
 #include "wasmstack/StackificationPlan.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace mlir::wasmstack {
@@ -44,6 +45,9 @@ class TreeWalker {
   /// Deterministic insertion order for local/tee allocation.
   SmallVector<Value> localOrder;
   SmallVector<Value> teeOrder;
+
+  /// Multi-use cheap definitions whose uses were given private clones.
+  llvm::SmallSetVector<Operation *, 8> rematerializedOriginals;
 
   /// Use count analysis
   const UseCountAnalysis &useCount;
@@ -74,6 +78,10 @@ public:
 
   /// Process a single operation, trying to stackify its operands
   void processOperation(Operation *op);
+
+  /// Erase rematerialized definitions that every use replaced by a clone.
+  /// Call once after the walk: the walk holds pointers to all operations.
+  void eraseDeadRematerializedOps();
 
 private:
   /// Check if a value can benefit from local.tee

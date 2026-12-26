@@ -189,21 +189,14 @@ void TreeWalker::processOperation(Operation *op) {
       // Recursively process the moved operation's operands
       processOperation(defOp);
     } else if (shouldRematerialize(defOp)) {
-      // Rematerializable operation (constants, local.get)
-      if (defOp->getBlock() == op->getBlock()) {
-        // Same block - safe to move original for first use
-        // (subsequent uses will hit the stackifiedOps check above and clone)
-        defOp->moveBefore(op);
-        stackifiedOps.insert(defOp);
-        processOperation(defOp);
-      } else {
-        // Different block (e.g., nested region using outer value) - clone
-        OpBuilder builder(op);
-        Operation *clone = builder.clone(*defOp);
-        op->setOperand(i, clone->getResult(0));
-        stackifiedOps.insert(clone);
-        processOperation(clone);
-      }
+      // The original stays where it is: an earlier use that has to read it
+      // from a local still needs the definition to dominate it.
+      OpBuilder builder(op);
+      Operation *clone = builder.clone(*defOp);
+      op->setOperand(i, clone->getResult(0));
+      stackifiedOps.insert(clone);
+      rematerializedOriginals.insert(defOp);
+      processOperation(clone);
     } else {
       // Can't stackify directly - check if we can use tee
       // Tee is useful when one use can consume from stack, others from local
@@ -214,6 +207,13 @@ void TreeWalker::processOperation(Operation *op) {
       }
     }
   }
+}
+
+void TreeWalker::eraseDeadRematerializedOps() {
+  for (Operation *original : rematerializedOriginals)
+    if (original->use_empty())
+      original->erase();
+  rematerializedOriginals.clear();
 }
 
 bool TreeWalker::canUseTee(Operation *defOp, Value value) {
