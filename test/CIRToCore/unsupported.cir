@@ -187,3 +187,16 @@ cir.func @assembly_float_from_integer(%a: !s32i) {
   cir.return
 }
 }
+
+// -----
+
+!s128i = !cir.int<s, 128>
+!u128i = !cir.int<u, 128>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @overflow_beyond_128_bits(%a: !u128i, %b: !u128i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported overflow check that needs 129-bit arithmetic}}
+// expected-error@+1 {{failed to legalize operation 'cir.add.overflow'}}
+  %r, %o = cir.add.overflow %a, %b : !u128i -> !s128i
+  cir.return
+}
+}

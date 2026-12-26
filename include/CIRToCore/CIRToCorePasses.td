@@ -29,7 +29,7 @@ def ConvertCIRToCore : Pass<"convert-cir-to-core", "ModuleOp"> {
   }];
   let dependentDialects = [
     "arith::ArithDialect", "cf::ControlFlowDialect", "func::FuncDialect",
-    "ub::UBDialect", "wami::WAMIDialect"
+    "math::MathDialect", "ub::UBDialect", "wami::WAMIDialect"
   ];
 }
 

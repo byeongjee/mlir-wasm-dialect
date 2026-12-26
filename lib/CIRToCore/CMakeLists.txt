@@ -14,6 +14,7 @@ add_mlir_dialect_library(
   ConversionPatterns/CIRConvertFunc.cpp
   ConversionPatterns/CIRConvertGlobals.cpp
   ConversionPatterns/CIRConvertInlineAsm.cpp
+  ConversionPatterns/CIRConvertIntegerBuiltins.cpp
   ConversionPatterns/CIRConvertMemory.cpp
   ConversionPatterns/ConversionUtils.cpp
   ConversionPatterns/MemoryAccess.cpp
@@ -29,6 +30,7 @@ add_mlir_dialect_library(
   MLIRArithDialect
   MLIRControlFlowDialect
   MLIRFuncDialect
+  MLIRMathDialect
   MLIRUBDialect
   MLIRPass
   MLIRTransforms
