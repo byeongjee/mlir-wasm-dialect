@@ -111,8 +111,33 @@ def test_stack_frames_are_lowered_before_the_wami_conversions():
 
     assert (
         passes.index("scf-index-switch-to-if")
-        < passes.index("wami-lower-frame")
+        < passes.index(pipelines.LOWER_FRAME)
         < passes.index("wami-convert-scf")
+    )
+
+
+def test_f128_is_expanded_before_the_wide_integers_its_conversions_produce():
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert passes.index("expand-f128") < passes.index("expand-wide-ints")
+
+
+def test_frame_lowering_is_nested_on_functions():
+    assert pipelines.LOWER_FRAME == "func.func(wami-lower-frame)"
+
+
+def test_core_contract_pipeline_is_the_backend_half_of_the_cir_pipeline():
+    backend = pipelines.CORE_CONTRACT_TO_WASMSTACK
+
+    assert pipelines.CIR_TO_WASMSTACK == (*pipelines.CIR_TO_CORE, *backend)
+    assert pipelines.builtin_module(backend) == (
+        "builtin.module("
+        "erase-unreachable-blocks, lift-cf-to-scf, canonicalize, "
+        "ub-poison-to-zero, expand-f128, expand-wide-ints, legalize-int-widths, "
+        "scf-index-switch-to-if, func.func(wami-lower-frame), "
+        "wami-convert-scf, wami-convert-arith, wami-convert-math, "
+        "wami-convert-func, reconcile-unrealized-casts, "
+        "convert-to-wasmstack, verify-wasmstack)"
     )
 
 
@@ -129,8 +154,8 @@ def test_cir_pipeline_is_the_documented_pass_sequence():
         "cir-hoist-allocas, cir-flatten-cfg, cir-goto-solver, "
         "cir-fold-empty-branches, erase-unreachable-blocks, convert-cir-to-core, "
         "erase-unreachable-blocks, lift-cf-to-scf, canonicalize, "
-        "ub-poison-to-zero, expand-wide-ints, expand-f128, legalize-int-widths, "
-        "scf-index-switch-to-if, wami-lower-frame, "
+        "ub-poison-to-zero, expand-f128, expand-wide-ints, legalize-int-widths, "
+        "scf-index-switch-to-if, func.func(wami-lower-frame), "
         "wami-convert-scf, wami-convert-arith, wami-convert-math, "
         "wami-convert-func, reconcile-unrealized-casts, "
         "convert-to-wasmstack, verify-wasmstack)"

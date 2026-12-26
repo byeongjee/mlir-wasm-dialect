@@ -127,22 +127,33 @@ CORE_LIFT_TO_SCF = (
 
 # Removes every value type and construct WebAssembly lacks. The 1:N type
 # expansions need structured control flow (branch operands only convert 1:1)
-# and a poison-free input. Narrow integers are legalized after them because
-# the expansions still produce narrow values (truncations, carries, compares).
+# and a poison-free input. f128 goes first: its conversions from and to wide
+# integers leave i128 operations behind, which expand-wide-ints then removes
+# without a round trip through memory. Narrow integers are legalized after
+# both because the expansions still produce narrow values (truncations,
+# carries, compares).
 CORE_LEGALIZE_FOR_WASM = (
     "ub-poison-to-zero",
-    "expand-wide-ints",
     "expand-f128",
+    "expand-wide-ints",
     "legalize-int-widths",
     "scf-index-switch-to-if",
 )
 
-CIR_TO_WASMSTACK = (
-    *CIR_TO_CORE,
+LOWER_FRAME = _on_functions(("wami-lower-frame",))
+
+# The core contract (cf form) -> wasmstack. This is the backend half of the
+# ClangIR pipeline and can be run on hand-written contract-level modules.
+CORE_CONTRACT_TO_WASMSTACK = (
     *CORE_LIFT_TO_SCF,
     *CORE_LEGALIZE_FOR_WASM,
-    "wami-lower-frame",
+    LOWER_FRAME,
     *CORE_TO_WASMSTACK,
+)
+
+CIR_TO_WASMSTACK = (
+    *CIR_TO_CORE,
+    *CORE_CONTRACT_TO_WASMSTACK,
 )
 
 SCF_TO_LLVM_DIALECT = (
