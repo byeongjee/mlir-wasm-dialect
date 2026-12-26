@@ -200,6 +200,13 @@ struct CheckedResult {
 };
 
 struct CheckedAdd {
+  static unsigned exactWidth(unsigned operandWidth) { return operandWidth + 1; }
+
+  static Value createWrapped(OpBuilder &builder, Location loc, Value lhs,
+                             Value rhs) {
+    return ScalarBuilder(builder, loc).add(lhs, rhs);
+  }
+
   static CheckedResult create(OpBuilder &builder, Location loc, Value lhs,
                               Value rhs, bool isSigned) {
     ScalarBuilder scalars(builder, loc);
@@ -213,6 +220,13 @@ struct CheckedAdd {
 };
 
 struct CheckedSub {
+  static unsigned exactWidth(unsigned operandWidth) { return operandWidth + 1; }
+
+  static Value createWrapped(OpBuilder &builder, Location loc, Value lhs,
+                             Value rhs) {
+    return ScalarBuilder(builder, loc).sub(lhs, rhs);
+  }
+
   static CheckedResult create(OpBuilder &builder, Location loc, Value lhs,
                               Value rhs, bool isSigned) {
     ScalarBuilder scalars(builder, loc);
@@ -226,6 +240,13 @@ struct CheckedSub {
 };
 
 struct CheckedMul {
+  static unsigned exactWidth(unsigned operandWidth) { return 2 * operandWidth; }
+
+  static Value createWrapped(OpBuilder &builder, Location loc, Value lhs,
+                             Value rhs) {
+    return ScalarBuilder(builder, loc).mul(lhs, rhs);
+  }
+
   static CheckedResult create(OpBuilder &builder, Location loc, Value lhs,
                               Value rhs, bool isSigned) {
     unsigned width = ScalarBuilder::widthOf(lhs);
@@ -297,6 +318,13 @@ struct OverflowOpLowering : CIRToCorePattern<SourceOp> {
     bool isSigned = operandSigned || resultSigned;
     unsigned width = std::max(operandWidth + (isSigned && !operandSigned),
                               resultWidth + (isSigned && !resultSigned));
+    if (resultWidth == maxIntegerWidth && operandSigned && !resultSigned &&
+        CheckedOp::exactWidth(operandWidth) <= maxIntegerWidth) {
+      auto [result, overflow] =
+          computeExactly(rewriter, loc, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOp(op, {result, overflow});
+      return success();
+    }
     if (width > maxIntegerWidth)
       return unsupported(loc, "overflow check that needs " + Twine(width) +
                                   "-bit arithmetic");
@@ -318,6 +346,19 @@ struct OverflowOpLowering : CIRToCorePattern<SourceOp> {
     }
     rewriter.replaceOp(op, {result, overflow});
     return success();
+  }
+
+private:
+  /// The exact result of signed operands fits in the widest signed type, so an
+  /// unsigned result of the same width lacks the negative values only.
+  static CheckedResult computeExactly(OpBuilder &builder, Location loc,
+                                      Value lhs, Value rhs) {
+    Value exact = CheckedOp::createWrapped(
+        builder, loc,
+        resizeInteger(builder, loc, lhs, maxIntegerWidth, /*signExtend=*/true),
+        resizeInteger(builder, loc, rhs, maxIntegerWidth,
+                      /*signExtend=*/true));
+    return {exact, ScalarBuilder(builder, loc).isNegative(exact)};
   }
 };
 

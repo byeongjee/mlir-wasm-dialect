@@ -5,6 +5,7 @@ add_mlir_dialect_library(
   ConversionContext.cpp
   GlobalInitializer.cpp
   LabelAddresses.cpp
+  OverflowOperands.cpp
   ProgramEntry.cpp
   RecordABI.cpp
   StaticInitialization.cpp
