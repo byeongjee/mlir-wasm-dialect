@@ -110,10 +110,13 @@ CallOpLowering::lowerArguments(cir::CallOp op, cir::FuncType calledType,
     call.resultSlot = createTemporary(context, builder, loc,
                                       call.signature.result.sourceType);
   for (auto [passing, argument] :
-       llvm::zip(call.signature.parameters, arguments))
-    if (Value passed =
-            createPassedValue(context, builder, loc, passing, argument))
-      call.arguments.push_back(passed);
+       llvm::zip(call.signature.parameters, arguments)) {
+    FailureOr<SmallVector<Value>> passed =
+        createPassedValues(context, builder, loc, passing, argument);
+    if (failed(passed))
+      return failure();
+    llvm::append_range(call.arguments, *passed);
+  }
   if (call.signature.isVariadic) {
     FailureOr<Value> buffer = createVariadicBuffer(
         context, builder, loc,
@@ -271,7 +274,9 @@ FailureOr<Value> CallOpLowering::receiveResult(Location loc,
                                                OpBuilder &builder) const {
   const ValuePassing &result = call.signature.result;
   if (result.kind != PassingKind::SRet)
-    return createReceivedValue(context, builder, loc, result, call.result);
+    return createReceivedValue(context, builder, loc, result,
+                               call.result ? ValueRange(call.result)
+                                           : ValueRange());
   if (isAggregateType(result.sourceType))
     return call.resultSlot;
   return loadValue(context, builder, loc, result.sourceType, call.resultSlot);

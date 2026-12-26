@@ -30,9 +30,10 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVarArgs.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVectors.h"
+#include "CIRToCore/FortifiedCalls.h"
 #include "CIRToCore/LabelAddresses.h"
 #include "CIRToCore/LoopCarriedAggregates.h"
-#include "CIRToCore/OverflowOperands.h"
+#include "CIRToCore/OverflowChecks.h"
 #include "CIRToCore/ProgramEntry.h"
 #include "CIRToCore/StaticInitialization.h"
 #include "WAMI/WAMIDialect.h"
@@ -120,7 +121,8 @@ public:
   void runOnOperation() final {
     ModuleOp module = getOperation();
     lowerLabelAddresses(module);
-    narrowOverflowOperands(module);
+    simplifyFortifiedCalls(module);
+    legalizeOverflowChecks(module);
     eraseUnreachableBlocksOfFunctions(module);
 
     ConversionContext context(module);

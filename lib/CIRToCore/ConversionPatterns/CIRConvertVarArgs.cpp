@@ -28,11 +28,23 @@ namespace mlir::cirtocore {
 namespace {
 
 constexpr uint64_t minimumSlotAlignment = 4;
-constexpr uint64_t bufferAlignment = 16;
+constexpr uint64_t minimumBufferAlignment = 16;
 
-/// Every slot holds one wasm-level value and is aligned to its own size.
-uint64_t getSlotSize(const ValuePassing &passing) {
-  return passing.abiType.getIntOrFloatBitWidth() / 8;
+struct SlotLayout {
+  uint64_t size;
+  uint64_t alignment;
+};
+
+/// A slot holds one wasm-level value and is aligned to its size, except that a
+/// vector lies in its slot as it does elsewhere in memory. That is where
+/// `va_arg` of clang looks for it.
+SlotLayout getSlotLayout(CIRLayout &layout, const ValuePassing &passing) {
+  if (passing.kind == PassingKind::Lanes)
+    return {
+        llvm::alignTo(layout.sizeOf(passing.sourceType), minimumSlotAlignment),
+        std::max(layout.alignOf(passing.sourceType), minimumSlotAlignment)};
+  uint64_t size = passing.abiType.getIntOrFloatBitWidth() / 8;
+  return {size, size};
 }
 
 } // namespace
@@ -42,10 +54,12 @@ FailureOr<Value> createVariadicBuffer(ConversionContext &context,
                                       TypeRange types, ValueRange arguments) {
   struct Slot {
     uint64_t offset;
-    Value value;
+    ValuePassing passing;
+    Value argument;
   };
   SmallVector<Slot> slots;
   uint64_t bufferSize = 0;
+  uint64_t bufferAlignment = minimumBufferAlignment;
   for (auto [type, argument] : llvm::zip_equal(types, arguments)) {
     FailureOr<ValuePassing> passing =
         context.getABI().classifyVariadicArgument(type, loc);
@@ -53,21 +67,29 @@ FailureOr<Value> createVariadicBuffer(ConversionContext &context,
       return failure();
     if (passing->kind == PassingKind::Ignore)
       continue;
-    uint64_t slotSize = getSlotSize(*passing);
-    uint64_t offset = llvm::alignTo(bufferSize, slotSize);
-    slots.push_back(
-        {offset, createPassedValue(context, builder, loc, *passing, argument)});
-    bufferSize = offset + slotSize;
+    SlotLayout slot = getSlotLayout(context.getLayout(), *passing);
+    uint64_t offset = llvm::alignTo(bufferSize, slot.alignment);
+    slots.push_back({offset, *passing, argument});
+    bufferSize = offset + slot.size;
+    bufferAlignment = std::max(bufferAlignment, slot.alignment);
   }
   if (slots.empty())
     return createAddressConstant(builder, loc, 0);
 
   Value buffer =
       wami::AllocaOp::create(builder, loc, bufferSize, bufferAlignment);
-  for (const Slot &slot : slots)
-    wami::StoreOp::create(builder, loc,
-                          offsetAddress(builder, loc, buffer, slot.offset),
-                          slot.value);
+  for (const auto &[offset, passing, argument] : slots) {
+    Value address = offsetAddress(builder, loc, buffer, offset);
+    if (passing.kind == PassingKind::Lanes) {
+      copyObject(context, builder, loc, passing.sourceType, address, argument);
+      continue;
+    }
+    FailureOr<SmallVector<Value>> passed =
+        createPassedValues(context, builder, loc, passing, argument);
+    if (failed(passed))
+      return failure();
+    wami::StoreOp::create(builder, loc, address, passed->front());
+  }
   return buffer;
 }
 
@@ -137,8 +159,8 @@ struct VAArgOpLowering : CIRToCorePattern<cir::VAArgOp> {
       rewriter.replaceOp(op, createTemporary(context, rewriter, loc, type));
       return success();
     }
-    Value address =
-        advanceCursor(rewriter, loc, adaptor.getArgList(), *passing);
+    Value address = advanceCursor(rewriter, loc, adaptor.getArgList(),
+                                  getSlotLayout(context.getLayout(), *passing));
     if (passing->kind == PassingKind::Indirect)
       address = wami::LoadOp::create(rewriter, loc, passing->abiType, address);
     FailureOr<Value> value = loadValue(context, rewriter, loc, type, address);
@@ -152,16 +174,16 @@ private:
   /// Moves the cursor in `list` past the next slot and returns the address of
   /// that slot.
   static Value advanceCursor(OpBuilder &builder, Location loc, Value list,
-                             const ValuePassing &passing) {
-    uint64_t slotSize = getSlotSize(passing);
+                             const SlotLayout &layout) {
     Value slot = loadCursor(builder, loc, list);
-    if (slotSize > minimumSlotAlignment) {
-      slot = offsetAddress(builder, loc, slot, slotSize - 1);
+    if (layout.alignment > minimumSlotAlignment) {
+      slot = offsetAddress(builder, loc, slot, layout.alignment - 1);
       slot = arith::AndIOp::create(
-          builder, loc, slot, createAddressConstant(builder, loc, -slotSize));
+          builder, loc, slot,
+          createAddressConstant(builder, loc, -layout.alignment));
     }
     wami::StoreOp::create(builder, loc, list,
-                          offsetAddress(builder, loc, slot, slotSize));
+                          offsetAddress(builder, loc, slot, layout.size));
     return slot;
   }
 };

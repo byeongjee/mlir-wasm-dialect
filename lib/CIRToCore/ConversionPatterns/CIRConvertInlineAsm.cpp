@@ -7,8 +7,8 @@
 //===----------------------------------------------------------------------===//
 //
 // This file implements the conversion of ClangIR inline assembly whose template
-// is empty. Such a statement emits no instruction; its only effect is that an
-// output shares its location with the input tied to it.
+// has no code but perhaps comments. Such a statement emits no instruction; its
+// only effect is that an output shares its location with the input tied to it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -26,21 +26,62 @@ namespace mlir::cirtocore {
 
 namespace {
 
-/// A converted value together with its ClangIR type.
-struct TypedValue {
+/// Whether the assembler finds nothing but comments in `text`. A comment starts
+/// at `#` or `//` and ends with the line, or lies between `/*` and `*/`.
+bool containsNoCode(StringRef text) {
+  while (!(text = text.ltrim()).empty()) {
+    if (text.starts_with("#") || text.starts_with("//")) {
+      text = text.drop_until([](char c) { return c == '\n' || c == '\r'; });
+    } else if (text.consume_front("/*")) {
+      size_t end = text.find("*/");
+      if (end == StringRef::npos)
+        return false;
+      text = text.drop_front(end + 2);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// A converted operand of the statement together with its ClangIR type.
+struct AsmOperand {
   Value value;
   Type sourceType;
+  /// Whether the operand is the object `value` points to.
+  bool isInMemory;
+
+  Type getObjectType() const {
+    return isInMemory ? cast<cir::PointerType>(sourceType).getPointee()
+                      : sourceType;
+  }
 };
 
 struct AsmOutput {
   /// Where the output lives; null when it is a result of the operation.
-  std::optional<TypedValue> address;
-  std::optional<TypedValue> tiedInput;
+  std::optional<AsmOperand> address;
+  std::optional<AsmOperand> tiedInput;
 };
 
 bool isClobber(StringRef constraint) { return constraint.starts_with("~"); }
 bool isOutput(StringRef constraint) { return constraint.starts_with("="); }
 bool isMemoryAddress(StringRef constraint) { return constraint.contains('*'); }
+
+/// Finds the output that an input constraint such as `0` or `*0` names. Of
+/// several alternatives, which `|` separates, the compiler may choose any, so
+/// they have to agree. Returns nullopt if the input is not tied.
+FailureOr<std::optional<unsigned>> getTiedOutput(StringRef constraint,
+                                                 Location loc) {
+  if (!llvm::any_of(constraint, llvm::isDigit))
+    return std::optional<unsigned>();
+  SmallVector<StringRef> alternatives;
+  constraint.ltrim('*').split(alternatives, '|');
+  unsigned outputIndex = 0;
+  if (!llvm::all_equal(alternatives) ||
+      alternatives.front().getAsInteger(10, outputIndex))
+    return unsupported(loc, "inline assembly constraint '" + constraint + "'");
+  return std::optional(outputIndex);
+}
 
 /// Pairs the constraints of `op` with its operands and results. As in LLVM,
 /// constraints list the outputs first, and only memory outputs and inputs
@@ -56,27 +97,30 @@ FailureOr<SmallVector<AsmOutput>> collectOutputs(cir::InlineAsmOp op,
   for (StringRef constraint : constraints) {
     if (isClobber(constraint))
       continue;
-    std::optional<TypedValue> operand;
+    std::optional<AsmOperand> operand;
     if (!isOutput(constraint) || isMemoryAddress(constraint)) {
       if (nextOperand == operands.size())
         return unsupported(loc, "inline assembly constraints '" +
                                     op.getConstraints() + "'");
-      operand = TypedValue{operands[nextOperand],
-                           op->getOperand(nextOperand).getType()};
+      operand = AsmOperand{operands[nextOperand],
+                           op->getOperand(nextOperand).getType(),
+                           isMemoryAddress(constraint)};
       ++nextOperand;
     }
     if (isOutput(constraint)) {
       outputs.push_back({operand, std::nullopt});
       continue;
     }
-    if (!llvm::any_of(constraint, llvm::isDigit))
+    FailureOr<std::optional<unsigned>> tiedOutput =
+        getTiedOutput(constraint, loc);
+    if (failed(tiedOutput))
+      return failure();
+    if (!*tiedOutput)
       continue;
-    unsigned outputIndex = 0;
-    if (constraint.getAsInteger(10, outputIndex) ||
-        outputIndex >= outputs.size())
+    if (**tiedOutput >= outputs.size())
       return unsupported(loc,
                          "inline assembly constraint '" + constraint + "'");
-    outputs[outputIndex].tiedInput = operand;
+    outputs[**tiedOutput].tiedInput = operand;
   }
   if (nextOperand != operands.size())
     return unsupported(loc, "inline assembly constraints '" +
@@ -84,11 +128,29 @@ FailureOr<SmallVector<AsmOutput>> collectOutputs(cir::InlineAsmOp op,
   return outputs;
 }
 
-/// Reinterprets the register that holds `input` as a value of the ClangIR type
+/// Reads the tied inputs that are in memory. The statement takes its inputs
+/// before it produces any output, which may overwrite them.
+LogicalResult loadTiedInputs(ConversionContext &context, OpBuilder &builder,
+                             Location loc, MutableArrayRef<AsmOutput> outputs) {
+  for (AsmOutput &output : outputs) {
+    if (!output.tiedInput || !output.tiedInput->isInMemory)
+      continue;
+    Type type = output.tiedInput->getObjectType();
+    FailureOr<Value> value =
+        loadValue(context, builder, loc, type, output.tiedInput->value,
+                  {/*alignment=*/1});
+    if (failed(value))
+      return failure();
+    output.tiedInput = AsmOperand{*value, type, /*isInMemory=*/false};
+  }
+  return success();
+}
+
+/// Reinterprets the location that holds `input` as a value of the ClangIR type
 /// `outputType`.
-FailureOr<Value> passThroughRegister(ConversionContext &context,
+FailureOr<Value> passThroughLocation(ConversionContext &context,
                                      OpBuilder &builder, Location loc,
-                                     const TypedValue &input, Type outputType) {
+                                     const AsmOperand &input, Type outputType) {
   if (input.sourceType == outputType)
     return input.value;
   if (!isAggregateType(input.sourceType) && !isAggregateType(outputType)) {
@@ -113,12 +175,14 @@ struct InlineAsmOpLowering : CIRToCorePattern<cir::InlineAsmOp> {
   LogicalResult
   matchAndRewrite(cir::InlineAsmOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!op.getAsmString().trim().empty())
+    if (!containsNoCode(op.getAsmString()))
       return unsupported(op.getLoc(), "inline assembly with template '" +
                                           op.getAsmString() + "'");
     FailureOr<SmallVector<AsmOutput>> outputs =
         collectOutputs(op, adaptor.getOperands());
-    if (failed(outputs) || failed(storeMemoryOutputs(op, *outputs, rewriter)))
+    if (failed(outputs) ||
+        failed(loadTiedInputs(context, rewriter, op.getLoc(), *outputs)) ||
+        failed(storeMemoryOutputs(op, *outputs, rewriter)))
       return failure();
     if (op.getNumResults() == 0) {
       rewriter.eraseOp(op);
@@ -140,10 +204,9 @@ private:
     for (const AsmOutput &output : outputs) {
       if (!output.address || !output.tiedInput)
         continue;
-      Type type =
-          cast<cir::PointerType>(output.address->sourceType).getPointee();
+      Type type = output.address->getObjectType();
       FailureOr<Value> value =
-          passThroughRegister(context, builder, loc, *output.tiedInput, type);
+          passThroughLocation(context, builder, loc, *output.tiedInput, type);
       if (failed(value) ||
           failed(storeValue(context, builder, loc, type, *value,
                             output.address->value, {/*alignment=*/1})))
@@ -185,7 +248,7 @@ private:
                                         Location loc,
                                         OpBuilder &builder) const {
     if (output.tiedInput)
-      return passThroughRegister(context, builder, loc, *output.tiedInput,
+      return passThroughLocation(context, builder, loc, *output.tiedInput,
                                  type);
     if (isAggregateType(type))
       return createTemporary(context, builder, loc, type);

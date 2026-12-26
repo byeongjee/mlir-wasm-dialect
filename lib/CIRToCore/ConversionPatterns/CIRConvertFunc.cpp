@@ -115,9 +115,9 @@ FuncOpLowering::moveBody(cir::FuncOp op, func::FuncOp function,
   unsigned coreIndex = signature.firstParameterIndex();
   for (auto [passing, bodyArgument] :
        llvm::zip(signature.parameters, (*bodyEntry)->getArguments())) {
-    Value passed;
-    if (passing.abiType)
-      passed = prologue->getArgument(coreIndex++);
+    ValueRange passed =
+        prologue->getArguments().slice(coreIndex, passing.valueCount());
+    coreIndex += passed.size();
     FailureOr<Value> received =
         createReceivedValue(context, rewriter, loc, passing, passed);
     if (failed(received))

@@ -149,8 +149,58 @@ struct LLVMIntrinsicCallOpLowering
   LogicalResult
   matchAndRewrite(cir::LLVMIntrinsicCallOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    return unsupported(op.getLoc(),
-                       "LLVM intrinsic '" + op.getIntrinsicName() + "'");
+    // The value `FLT_ROUNDS` has for the only rounding mode of wasm.
+    constexpr uint64_t roundToNearest = 1;
+
+    StringRef name = op.getIntrinsicName();
+    if (name == "powi")
+      return callPower(op, adaptor, rewriter);
+    if (name == "get.rounding")
+      return replaceByConstant(op, roundToNearest, rewriter);
+    // Zero stands for a counter that the target does not have.
+    if (name == "readcyclecounter" || name == "readsteadycounter")
+      return replaceByConstant(op, 0, rewriter);
+    if (name == "debugtrap") {
+      wami::TrapOp::create(rewriter, op.getLoc());
+      rewriter.eraseOp(op);
+      return success();
+    }
+    return unsupported(op.getLoc(), "LLVM intrinsic '" + name + "'");
+  }
+
+private:
+  LogicalResult replaceByConstant(cir::LLVMIntrinsicCallOp op, uint64_t value,
+                                  ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    FailureOr<Type> type = context.convertType(op.getResult().getType(), loc);
+    if (failed(type))
+      return failure();
+    rewriter.replaceOp(op, createIntegerConstant(rewriter, loc, *type, value));
+    return success();
+  }
+
+  /// The power functions of libm round differently from the repeated
+  /// multiplication that defines this intrinsic.
+  LogicalResult callPower(cir::LLVMIntrinsicCallOp op, OpAdaptor adaptor,
+                          ConversionPatternRewriter &rewriter) const {
+    Type type = op.getResult().getType();
+    StringRef function = llvm::TypeSwitch<Type, StringRef>(type)
+                             .Case([](cir::SingleType) { return "__powisf2"; })
+                             .Case([](cir::DoubleType) { return "__powidf2"; })
+                             .Case<cir::LongDoubleType, cir::FP128Type>(
+                                 [](Type) { return "__powitf2"; })
+                             .Default(StringRef());
+    if (function.empty())
+      return unsupported(op.getLoc(),
+                         "LLVM intrinsic 'powi' on " + describe(type));
+    FailureOr<Value> power = callLibraryFunction(
+        context, rewriter, op.getLoc(),
+        {function.str(), llvm::to_vector(op->getOperandTypes()), type},
+        llvm::to_vector(adaptor.getOperands()));
+    if (failed(power))
+      return failure();
+    rewriter.replaceOp(op, *power);
+    return success();
   }
 };
 

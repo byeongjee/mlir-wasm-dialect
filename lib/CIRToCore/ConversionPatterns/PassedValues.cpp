@@ -14,6 +14,7 @@
 #include "CIRToCore/ConversionPatterns/PassedValues.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
 #include "CIRToCore/ConversionPatterns/MemoryAccess.h"
+#include "CIRToCore/ConversionPatterns/VectorLanes.h"
 #include "WAMI/WAMIOps.h"
 
 namespace mlir::cirtocore {
@@ -49,24 +50,76 @@ static Value storeUnwrapped(ConversionContext &context, OpBuilder &builder,
   return object;
 }
 
-Value createPassedValue(ConversionContext &context, OpBuilder &builder,
-                        Location loc, const ValuePassing &passing,
-                        Value value) {
+static Value resizeLane(OpBuilder &builder, Location loc, Value lane, Type type,
+                        bool signExtend) {
+  if (lane.getType() == type)
+    return lane;
+  return resizeInteger(builder, loc, lane, getIntegerWidth(type), signExtend);
+}
+
+static FailureOr<SmallVector<Value>> loadLanes(ConversionContext &context,
+                                               OpBuilder &builder, Location loc,
+                                               const ValuePassing &passing,
+                                               Value vector) {
+  FailureOr<LaneLayout> lanes = getLaneLayout(context, passing.vectorType, loc);
+  if (failed(lanes))
+    return failure();
+  SmallVector<Value> passed;
+  for (uint64_t index = 0; index < lanes->count; ++index) {
+    FailureOr<Value> lane = loadLane(
+        context, builder, loc, createLane(builder, loc, *lanes, vector, index));
+    if (failed(lane))
+      return failure();
+    passed.push_back(
+        resizeLane(builder, loc, *lane, passing.abiType, passing.signExtend));
+  }
+  return passed;
+}
+
+/// The sender leaves the bits of a narrow lane beyond its width unspecified.
+static FailureOr<Value> storeLanes(ConversionContext &context,
+                                   OpBuilder &builder, Location loc,
+                                   const ValuePassing &passing,
+                                   ValueRange passed) {
+  FailureOr<LaneLayout> lanes = getLaneLayout(context, passing.vectorType, loc);
+  if (failed(lanes))
+    return failure();
+  FailureOr<Type> laneType = context.convertType(lanes->elementType, loc);
+  if (failed(laneType))
+    return failure();
+  Value object =
+      createVectorTemporary(context, builder, loc, passing.sourceType, *lanes);
+  for (auto [index, value] : llvm::enumerate(passed))
+    if (failed(storeLane(context, builder, loc,
+                         createLane(builder, loc, *lanes, object, index),
+                         resizeLane(builder, loc, value, *laneType,
+                                    /*signExtend=*/false))))
+      return failure();
+  return object;
+}
+
+FailureOr<SmallVector<Value>>
+createPassedValues(ConversionContext &context, OpBuilder &builder, Location loc,
+                   const ValuePassing &passing, Value value) {
   switch (passing.kind) {
   case PassingKind::Direct:
-    return value;
+    return SmallVector<Value>{value};
   case PassingKind::Extend:
-    return resizeInteger(builder, loc, value, getIntegerWidth(passing.abiType),
-                         passing.signExtend);
+    return SmallVector<Value>{resizeInteger(builder, loc, value,
+                                            getIntegerWidth(passing.abiType),
+                                            passing.signExtend)};
   case PassingKind::Unwrap:
-    return loadUnwrapped(context, builder, loc, passing, value);
+    return SmallVector<Value>{
+        loadUnwrapped(context, builder, loc, passing, value)};
+  case PassingKind::Lanes:
+    return loadLanes(context, builder, loc, passing, value);
   case PassingKind::Indirect: {
     Value copy = createTemporary(context, builder, loc, passing.sourceType);
     copyObject(context, builder, loc, passing.sourceType, copy, value);
-    return copy;
+    return SmallVector<Value>{copy};
   }
   case PassingKind::Ignore:
-    return Value();
+    return SmallVector<Value>();
   case PassingKind::SRet:
     break;
   }
@@ -76,20 +129,22 @@ Value createPassedValue(ConversionContext &context, OpBuilder &builder,
 FailureOr<Value> createReceivedValue(ConversionContext &context,
                                      OpBuilder &builder, Location loc,
                                      const ValuePassing &passing,
-                                     Value passed) {
+                                     ValueRange passed) {
   switch (passing.kind) {
   case PassingKind::Direct:
   case PassingKind::Indirect:
-    return passed;
+    return passed.front();
   case PassingKind::Extend: {
     FailureOr<Type> type = context.convertType(passing.sourceType, loc);
     if (failed(type))
       return failure();
-    return resizeInteger(builder, loc, passed, getIntegerWidth(*type),
+    return resizeInteger(builder, loc, passed.front(), getIntegerWidth(*type),
                          /*signExtend=*/false);
   }
   case PassingKind::Unwrap:
-    return storeUnwrapped(context, builder, loc, passing, passed);
+    return storeUnwrapped(context, builder, loc, passing, passed.front());
+  case PassingKind::Lanes:
+    return storeLanes(context, builder, loc, passing, passed);
   case PassingKind::Ignore:
     return createTemporary(context, builder, loc, passing.sourceType);
   case PassingKind::SRet:

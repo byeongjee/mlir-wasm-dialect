@@ -13,6 +13,10 @@
 !rec_E = !cir.struct<"E" {}>
 !rec_TU = !cir.union<"TU" {data !cir.ptr<!s32i>, data !cir.ptr<!s8i>}>
 !v4s32 = !cir.vector<4 x !s32i>
+!v1s32 = !cir.vector<1 x !s32i>
+!v2s8 = !cir.vector<2 x !s8i>
+!v1ld = !cir.vector<1 x !f128>
+!rec_V = !cir.struct<"V" {data !v2s8}>
 !cfloat = !cir.complex<!cir.float>
 
 module attributes {cir.record_layouts = {TU = #cir.record_layout<arg_passing_kind = can_pass_in_regs, has_trivial_dtor = true, record_align = 4, transparent_union = true>}, dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
@@ -170,15 +174,26 @@ cir.func @complex_uses_memory(%c: !cfloat) -> !cfloat {
   cir.return %c : !cfloat
 }
 
-// CHECK-LABEL: func.func @vector_uses_memory(
-// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: i32) {
-// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[ARG1]] : i32)
-// CHECK-NEXT:    [[BB1]]([[V0:%[^ ,:)]+]]: i32):
-// CHECK-NEXT:    [[V1:%[^ ,:)]+]] = arith.constant 16 : i32
-// CHECK-NEXT:    wami.memory_copy [[ARG0]], [[V0]], [[V1]]
+// CHECK-LABEL: func.func @vector_lanes_are_separate_parameters(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: i32, [[ARG2:%[^ ,:)]+]]: i32, [[ARG3:%[^ ,:)]+]]: i32, [[ARG4:%[^ ,:)]+]]: i32) {
+// CHECK-NEXT:    [[V0:%[^ ,:)]+]] = wami.alloca size 16 align 16 : i32
+// CHECK-NEXT:    wami.store [[V0]], [[ARG1]] : i32
+// CHECK-NEXT:    [[V1:%[^ ,:)]+]] = arith.constant 4 : i32
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = arith.addi [[V0]], [[V1]] : i32
+// CHECK-NEXT:    wami.store [[V2]], [[ARG2]] : i32
+// CHECK-NEXT:    [[V3:%[^ ,:)]+]] = arith.constant 8 : i32
+// CHECK-NEXT:    [[V4:%[^ ,:)]+]] = arith.addi [[V0]], [[V3]] : i32
+// CHECK-NEXT:    wami.store [[V4]], [[ARG3]] : i32
+// CHECK-NEXT:    [[V5:%[^ ,:)]+]] = arith.constant 12 : i32
+// CHECK-NEXT:    [[V6:%[^ ,:)]+]] = arith.addi [[V0]], [[V5]] : i32
+// CHECK-NEXT:    wami.store [[V6]], [[ARG4]] : i32
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[V0]] : i32)
+// CHECK-NEXT:    [[BB1]]([[V7:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V8:%[^ ,:)]+]] = arith.constant 16 : i32
+// CHECK-NEXT:    wami.memory_copy [[ARG0]], [[V7]], [[V8]]
 // CHECK-NEXT:    return
 // CHECK-NEXT:  }
-cir.func @vector_uses_memory(%v: !v4s32) -> !v4s32 {
+cir.func @vector_lanes_are_separate_parameters(%v: !v4s32) -> !v4s32 {
   cir.return %v : !v4s32
 }
 
@@ -242,6 +257,85 @@ cir.func @calls(%i: !rec_I, %c: !rec_C, %e: !rec_E, %x: !s32i, %ld: !rec_LD) {
 cir.func @indirect_call(%f: !cir.ptr<!cir.func<(!rec_S, !rec_I, !rec_E, !cfloat) -> !rec_S>>, %s: !rec_S, %i: !rec_I, %e: !rec_E, %c: !cfloat, %p: !cir.ptr<!rec_S>) {
   %0 = cir.call %f(%s, %i, %e, %c) : (!cir.ptr<!cir.func<(!rec_S, !rec_I, !rec_E, !cfloat) -> !rec_S>>, !rec_S, !rec_I, !rec_E, !cfloat) -> !rec_S
   cir.store align(4) %0, %p : !rec_S, !cir.ptr<!rec_S>
+  cir.return
+}
+
+// CHECK-LABEL: func.func @single_lane_result_is_a_scalar(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32) -> i32 {
+// CHECK-NEXT:    [[V0:%[^ ,:)]+]] = wami.alloca size 4 align 4 : i32
+// CHECK-NEXT:    wami.store [[V0]], [[ARG0]] : i32
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[V0]] : i32)
+// CHECK-NEXT:    [[BB1]]([[V1:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = wami.load [[V1]] : i32
+// CHECK-NEXT:    return [[V2]] : i32
+// CHECK-NEXT:  }
+cir.func @single_lane_result_is_a_scalar(%v: !v1s32) -> !v1s32 {
+  cir.return %v : !v1s32
+}
+
+// CHECK-LABEL: func.func @wide_lane_result_uses_memory(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: f128) {
+// CHECK-NEXT:    [[V0:%[^ ,:)]+]] = wami.alloca size 16 align 16 : i32
+// CHECK-NEXT:    wami.store [[V0]], [[ARG1]] : f128
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[V0]] : i32)
+// CHECK-NEXT:    [[BB1]]([[V1:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = arith.constant 16 : i32
+// CHECK-NEXT:    wami.memory_copy [[ARG0]], [[V1]], [[V2]]
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+cir.func @wide_lane_result_uses_memory(%v: !v1ld) -> !v1ld {
+  cir.return %v : !v1ld
+}
+
+// CHECK-LABEL: func.func @unwrapped_vector(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: i32, [[ARG2:%[^ ,:)]+]]: i32) {
+// CHECK-NEXT:    [[V0:%[^ ,:)]+]] = wami.alloca size 2 align 2 : i32
+// CHECK-NEXT:    [[V1:%[^ ,:)]+]] = arith.trunci [[ARG1]] : i32 to i8
+// CHECK-NEXT:    wami.store [[V0]], [[V1]] : i8
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = arith.constant 1 : i32
+// CHECK-NEXT:    [[V3:%[^ ,:)]+]] = arith.addi [[V0]], [[V2]] : i32
+// CHECK-NEXT:    [[V4:%[^ ,:)]+]] = arith.trunci [[ARG2]] : i32 to i8
+// CHECK-NEXT:    wami.store [[V3]], [[V4]] : i8
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[V0]] : i32)
+// CHECK-NEXT:    [[BB1]]([[V5:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V6:%[^ ,:)]+]] = arith.constant 2 : i32
+// CHECK-NEXT:    wami.memory_copy [[ARG0]], [[V5]], [[V6]]
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+cir.func @unwrapped_vector(%s: !rec_V) -> !rec_V {
+  cir.return %s : !rec_V
+}
+
+// CHECK-LABEL: func.func @vector_calls(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: i32, [[ARG2:%[^ ,:)]+]]: i32) {
+// CHECK-NEXT:    [[V0:%[^ ,:)]+]] = wami.alloca size 4 align 4 : i32
+// CHECK-NEXT:    wami.store [[V0]], [[ARG0]] : i32
+// CHECK-NEXT:    [[V1:%[^ ,:)]+]] = wami.alloca size 2 align 2 : i32
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = arith.trunci [[ARG1]] : i32 to i8
+// CHECK-NEXT:    wami.store [[V1]], [[V2]] : i8
+// CHECK-NEXT:    [[V3:%[^ ,:)]+]] = arith.constant 1 : i32
+// CHECK-NEXT:    [[V4:%[^ ,:)]+]] = arith.addi [[V1]], [[V3]] : i32
+// CHECK-NEXT:    [[V5:%[^ ,:)]+]] = arith.trunci [[ARG2]] : i32 to i8
+// CHECK-NEXT:    wami.store [[V4]], [[V5]] : i8
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[V0]], [[V1]] : i32, i32)
+// CHECK-NEXT:    [[BB1]]([[V6:%[^ ,:)]+]]: i32, [[V7:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V8:%[^ ,:)]+]] = wami.load [[V6]] : i32
+// CHECK-NEXT:    [[V9:%[^ ,:)]+]] = call @single_lane_result_is_a_scalar([[V8]]) : (i32) -> i32
+// CHECK-NEXT:    [[V10:%[^ ,:)]+]] = wami.alloca size 4 align 4 : i32
+// CHECK-NEXT:    wami.store [[V10]], [[V9]] : i32
+// CHECK-NEXT:    [[V11:%[^ ,:)]+]] = wami.alloca size 2 align 2 : i32
+// CHECK-NEXT:    [[V12:%[^ ,:)]+]] = wami.load [[V7]] : i8
+// CHECK-NEXT:    [[V13:%[^ ,:)]+]] = arith.extsi [[V12]] : i8 to i32
+// CHECK-NEXT:    [[V14:%[^ ,:)]+]] = arith.constant 1 : i32
+// CHECK-NEXT:    [[V15:%[^ ,:)]+]] = arith.addi [[V7]], [[V14]] : i32
+// CHECK-NEXT:    [[V16:%[^ ,:)]+]] = wami.load [[V15]] : i8
+// CHECK-NEXT:    [[V17:%[^ ,:)]+]] = arith.extsi [[V16]] : i8 to i32
+// CHECK-NEXT:    call @unwrapped_vector([[V11]], [[V13]], [[V17]]) : (i32, i32, i32) -> ()
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+cir.func @vector_calls(%v: !v1s32, %s: !rec_V) {
+  %0 = cir.call @single_lane_result_is_a_scalar(%v) : (!v1s32) -> !v1s32
+  %1 = cir.call @unwrapped_vector(%s) : (!rec_V) -> !rec_V
   cir.return
 }
 

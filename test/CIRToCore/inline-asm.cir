@@ -125,4 +125,70 @@ cir.func @memory_output_narrower_than_the_value(%p: !cir.ptr<!s8i>, %v: !s32i) {
   cir.return
 }
 
+// CHECK-LABEL: func.func @template_of_comments(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32) -> i32 {
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[ARG0]] : i32)
+// CHECK-NEXT:    [[BB1]]([[V0:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    return [[V0]] : i32
+// CHECK-NEXT:  }
+cir.func @template_of_comments(%a: !s32i) -> !s32i {
+  %0 = cir.asm(x86_att,
+      out = [],
+      in = [%a : !s32i],
+      in_out = [],
+      {" # nop\0A\09// drop\0A /* unreachable */ " "=r,0"}) -> !s32i
+  cir.return %0 : !s32i
+}
+
+// CHECK-LABEL: func.func @memory_output_tied_to_memory(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: i32) {
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[ARG0]], [[ARG1]] : i32, i32)
+// CHECK-NEXT:    [[BB1]]([[V0:%[^ ,:)]+]]: i32, [[V1:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = wami.load [[V1]] align 1 : i32
+// CHECK-NEXT:    wami.store [[V0]], [[V2]] align 1 : i32
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+cir.func @memory_output_tied_to_memory(%p: !cir.ptr<!s32i>, %q: !cir.ptr<!s32i>) {
+  cir.asm(x86_att,
+      out = [%p : !cir.ptr<!s32i> (maybe_memory)],
+      in = [%q : !cir.ptr<!s32i> (maybe_memory)],
+      in_out = [],
+      {"" "=*m,*0"})
+  cir.return
+}
+
+// CHECK-LABEL: func.func @tied_memory_is_read_before_any_output_is_written(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32, [[ARG1:%[^ ,:)]+]]: i32) {
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[ARG0]], [[ARG1]] : i32, i32)
+// CHECK-NEXT:    [[BB1]]([[V0:%[^ ,:)]+]]: i32, [[V1:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    [[V2:%[^ ,:)]+]] = wami.load [[V1]] align 1 : i32
+// CHECK-NEXT:    [[V3:%[^ ,:)]+]] = wami.load [[V0]] align 1 : i32
+// CHECK-NEXT:    wami.store [[V0]], [[V2]] align 1 : i32
+// CHECK-NEXT:    wami.store [[V1]], [[V3]] align 1 : i32
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+cir.func @tied_memory_is_read_before_any_output_is_written(%p: !cir.ptr<!s32i>, %q: !cir.ptr<!s32i>) {
+  cir.asm(x86_att,
+      out = [%p : !cir.ptr<!s32i> (maybe_memory), %q : !cir.ptr<!s32i> (maybe_memory)],
+      in = [%q : !cir.ptr<!s32i> (maybe_memory), %p : !cir.ptr<!s32i> (maybe_memory)],
+      in_out = [],
+      {"" "=*m,=*m,*0,*1"})
+  cir.return
+}
+
+// CHECK-LABEL: func.func @alternatives_that_agree(
+// CHECK-SAME:    [[ARG0:%[^ ,:)]+]]: i32) -> i32 {
+// CHECK-NEXT:    cf.br [[BB1:\^bb[0-9]+]]([[ARG0]] : i32)
+// CHECK-NEXT:    [[BB1]]([[V0:%[^ ,:)]+]]: i32):
+// CHECK-NEXT:    return [[V0]] : i32
+// CHECK-NEXT:  }
+cir.func @alternatives_that_agree(%a: !s32i) -> !s32i {
+  %0 = cir.asm(x86_att,
+      out = [],
+      in = [%a : !s32i],
+      in_out = [],
+      {"" "=r|m,0|0"}) -> !s32i
+  cir.return %0 : !s32i
+}
+
 }

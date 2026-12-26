@@ -80,6 +80,7 @@ SmallVector<BitRangePiece> splitField(cir::BitfieldInfoAttr info) {
   BitRange field{info.getOffset(), info.getOffset() + info.getSize()};
   auto storage = dyn_cast<cir::IntType>(info.getStorageType());
   if (storage && storage.getWidth() >= bitsPerByte &&
+      storage.getWidth() <= maxIntegerWidth &&
       llvm::isPowerOf2_32(storage.getWidth()))
     return {field.pieceIn(0, storage.getWidth())};
   return splitByteExactly(field);

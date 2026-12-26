@@ -6,9 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This file implements the wasm32 C ABI classification of scalar values.
-// Aggregates, complex numbers, vectors and variadic arguments are rejected
-// until their passing conventions are implemented.
+// This file implements the wasm32 C ABI classification of the values in
+// function signatures, as clang implements it for targets without SIMD support.
 //
 //===----------------------------------------------------------------------===//
 
@@ -18,6 +17,16 @@
 #include "CIRToCore/RecordABI.h"
 
 namespace mlir::cirtocore {
+
+/// Functions with more parameters cannot be instantiated by any JavaScript
+/// engine: this is a limit of the WebAssembly JavaScript interface.
+constexpr unsigned maxWasmParameterCount = 1000;
+
+unsigned ValuePassing::valueCount() const {
+  if (!abiType)
+    return 0;
+  return kind == PassingKind::Lanes ? vectorType.getFixedSize() : 1;
+}
 
 static unsigned getCarrierWidth(unsigned width) {
   if (width <= 32)
@@ -69,8 +78,27 @@ WasmABI::classifyUnwrapped(Type sourceType, Type element, Location loc) const {
   return passing;
 }
 
+/// LLVM splits a vector argument into its lanes if the target has no vector
+/// registers.
+FailureOr<ValuePassing> WasmABI::classifyLanes(Type sourceType,
+                                               cir::VectorType vector,
+                                               Location loc) const {
+  if (vector.isScalable())
+    return unsupported(loc, "scalable vector " + describe(vector) +
+                                " in a function signature");
+  FailureOr<ValuePassing> lane = classifyScalar(vector.getElementType(), loc);
+  if (failed(lane))
+    return failure();
+  ValuePassing passing{PassingKind::Lanes, sourceType, lane->abiType,
+                       lane->signExtend};
+  passing.vectorType = vector;
+  return passing;
+}
+
 FailureOr<ValuePassing>
 WasmABI::classifyObject(Type sourceType, Type viewedType, Location loc) const {
+  if (auto vector = dyn_cast<cir::VectorType>(viewedType))
+    return classifyLanes(sourceType, vector, loc);
   if (!isAggregateType(viewedType))
     return classifyUnwrapped(sourceType, viewedType, loc);
   if (auto record = dyn_cast<cir::RecordType>(viewedType)) {
@@ -78,8 +106,11 @@ WasmABI::classifyObject(Type sourceType, Type viewedType, Location loc) const {
     // neither defines nor calls, so nothing depends on their classification.
     if (record.isIncomplete() || isEmptyRecord(record))
       return ValuePassing{PassingKind::Ignore, sourceType, Type(), false};
-    if (Type element = getSingleElement(record, layout))
+    if (Type element = getSingleElement(record, layout)) {
+      if (auto vector = dyn_cast<cir::VectorType>(element))
+        return classifyLanes(sourceType, vector, loc);
       return classifyUnwrapped(sourceType, element, loc);
+    }
   }
   Type addressType =
       CIRToCoreTypeConverter::getAddressType(sourceType.getContext());
@@ -119,7 +150,7 @@ FailureOr<ValuePassing> WasmABI::classifyResult(Type type, Location loc) const {
   FailureOr<ValuePassing> passing = classifyValue(type, loc);
   if (failed(passing) || passing->kind == PassingKind::Ignore)
     return passing;
-  if (passing->kind == PassingKind::Indirect ||
+  if (passing->kind == PassingKind::Indirect || passing->valueCount() > 1 ||
       needsTwoWasmValues(passing->abiType))
     return ValuePassing{PassingKind::SRet, type, Type(), false};
   return passing;
@@ -152,11 +183,18 @@ WasmABI::lowerSignature(ArrayRef<Type> parameterTypes, Type resultType,
     if (failed(parameter))
       return failure();
     signature.parameters.push_back(*parameter);
-    if (parameter->abiType)
-      coreParameters.push_back(parameter->abiType);
+    coreParameters.append(parameter->valueCount(), parameter->abiType);
   }
   if (isVariadic)
     coreParameters.push_back(addressType);
+  unsigned wasmParameterCount =
+      coreParameters.size() +
+      llvm::count_if(coreParameters, needsTwoWasmValues);
+  if (wasmParameterCount > maxWasmParameterCount)
+    return unsupported(loc, "function signature with " +
+                                Twine(wasmParameterCount) +
+                                " wasm parameters, of which engines accept " +
+                                Twine(maxWasmParameterCount));
 
   SmallVector<Type> coreResults;
   if (signature.result.abiType)
