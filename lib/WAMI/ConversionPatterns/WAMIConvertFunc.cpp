@@ -67,8 +67,11 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
       if (auto importAttr = op->getAttrOfType<StringAttr>("wasm.import_name"))
         importName = importAttr.getValue();
 
-      wasmssa::FuncImportOp::create(rewriter, op.getLoc(), op.getName(),
-                                    moduleName, importName, newFuncType);
+      auto importOp =
+          wasmssa::FuncImportOp::create(rewriter, op.getLoc(), op.getName(),
+                                        moduleName, importName, newFuncType);
+      if (Attribute binding = op->getAttr("wasm.binding"))
+        importOp->setAttr("wasm.binding", binding);
       rewriter.eraseOp(op);
       return success();
     }
@@ -94,6 +97,12 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
           namedAttr.getName() != SymbolTable::getSymbolAttrName())
         newFuncOp->setAttr(namedAttr.getName(), namedAttr.getValue());
     }
+
+    // The textual form of wasmssa.func cannot spell `sym_visibility`, so a
+    // private (C `static`) function also carries its binding in an attribute
+    // that survives printing and re-parsing between pipeline stages.
+    if (op.isPrivate() && !op->hasAttr("wasm.binding"))
+      newFuncOp->setAttr("wasm.binding", rewriter.getStringAttr("local"));
 
     rewriter.eraseOp(op);
     return success();
