@@ -138,10 +138,7 @@ class TestCflags:
         assert torture.cflags_for(
             case, directives, _options(suite, cflags=("-DH",))
         ) == (
-            "-O0",
-            "-w",
-            "-std=gnu17",
-            *torture.LEGACY_C_CFLAGS,
+            *torture.BASE_CFLAGS,
             "-DH",
             "-fno-inline",
             "-std=gnu89",

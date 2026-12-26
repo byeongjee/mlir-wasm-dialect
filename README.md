@@ -51,6 +51,17 @@ passes (`--cir-flatten-cfg` and others) and `--convert-cir-to-core`, which
 converts flattened ClangIR to core MLIR dialects and the linear-memory
 operations of the WAMI dialect.
 
+ClangIR does not support wasm32 without the patches in `llvm-patches`. They fix
+crashes, rejected programs and one miscompilation (pointers to variable-length
+arrays), and apply to llvm-project commit
+`458bdffae4feb4c097575a285639e66da005c982`. Apply them in order before building
+Clang:
+
+```sh
+cd $LLVM_PROJECT
+for patch in $WASM_DIALECT/llvm-patches/*.patch; do git apply "$patch"; done
+```
+
 ## Test
 
 Run focused suites:

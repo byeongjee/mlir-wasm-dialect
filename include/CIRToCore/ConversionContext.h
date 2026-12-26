@@ -24,6 +24,7 @@
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 
 namespace mlir::cirtocore {
 
@@ -36,6 +37,12 @@ struct FunctionSymbol {
   /// Symbol name in the converted module; differs from the source name for
   /// `main`, which wasi-libc expects under an ABI-specific name.
   std::string coreName;
+};
+
+/// A function that runs before (constructor) or after (destructor) `main`.
+struct LifetimeFunction {
+  std::string coreName;
+  uint32_t priority;
 };
 
 /// Module-wide state of one run of convert-cir-to-core.
@@ -64,6 +71,19 @@ public:
   /// does not name one.
   Type lookupGlobalType(StringRef sourceName) const;
 
+  /// Follows the alias `sourceName` to the symbol that defines its object or
+  /// function; returns `sourceName` itself when it is not an alias.
+  FailureOr<StringRef> resolveAlias(StringRef sourceName, Location loc) const;
+
+  /// Whether `sourceName` must survive linker garbage collection.
+  bool isRetained(StringRef sourceName) const {
+    return retainedSymbols.contains(sourceName);
+  }
+
+  /// Constructors and destructors in definition order.
+  ArrayRef<LifetimeFunction> getConstructors() const { return constructors; }
+  ArrayRef<LifetimeFunction> getDestructors() const { return destructors; }
+
   /// Converts a value type; reports unsupported types at `loc`.
   FailureOr<Type> convertType(Type type, Location loc) const;
 
@@ -75,6 +95,10 @@ public:
 
 private:
   void recordFunction(cir::FuncOp function);
+  void recordGlobal(cir::GlobalOp global);
+  /// Retaining an alias retains the object it names.
+  void recordRetainedSymbol(StringRef name);
+  void recordRetainedSymbols(cir::GlobalOp list);
   void inferUnprototypedDeclarations();
 
   ModuleOp module;
@@ -84,6 +108,10 @@ private:
   llvm::StringMap<FunctionSymbol> functions;
   llvm::StringMap<std::string> sourceNamesByCoreName;
   llvm::StringMap<Type> globalTypes;
+  llvm::StringMap<StringRef> aliasees;
+  llvm::StringSet<> retainedSymbols;
+  SmallVector<LifetimeFunction> constructors;
+  SmallVector<LifetimeFunction> destructors;
   llvm::DenseMap<Operation *, LoweredSignature> signatures;
   unsigned constantCount = 0;
 };

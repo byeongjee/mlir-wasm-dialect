@@ -43,21 +43,6 @@ cir.func @integer_wider_than_128_bits(%p: !cir.ptr<!s129i>) {
 
 // -----
 
-!s128i = !cir.int<s, 128>
-module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.func @switch_on_a_wide_integer(%a: !s128i) {
-// expected-error@+2 {{convert-cir-to-core: unsupported switch on '!cir.int<s, 128>'}}
-// expected-error@+1 {{failed to legalize operation 'cir.switch.flat'}}
-  cir.switch.flat %a : !s128i, ^bb1 [
-    1: ^bb1
-  ]
-^bb1:
-  cir.return
-}
-}
-
-// -----
-
 !s32i = !cir.int<s, 32>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
 cir.func @bit_packed_vector_lane(%p: !cir.ptr<!cir.vector<4 x !cir.bool>>, %i: !s32i) -> !cir.bool {
@@ -126,10 +111,21 @@ cir.func @operation_without_a_pattern() -> !cir.ptr<!u8i> {
 
 !s32i = !cir.int<s, 32>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.global external @target = #cir.int<1> : !s32i
-// expected-error@+2 {{convert-cir-to-core: unsupported variable alias @alias}}
+// expected-error@+2 {{convert-cir-to-core: unsupported cyclic alias @alias}}
 // expected-error@+1 {{failed to legalize operation 'cir.global'}}
-cir.global external @alias alias(@target) : !s32i
+cir.global external @alias alias(@alias) : !s32i
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @original(%a: !s32i) {
+  cir.return
+}
+// expected-error@+2 {{convert-cir-to-core: unsupported function alias @alias of @original, which has a different wasm signature}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func @alias() alias(@original)
 }
 
 // -----
@@ -139,9 +135,63 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_s
 cir.func @original() {
   cir.return
 }
-// expected-error@+2 {{convert-cir-to-core: unsupported function alias @alias}}
-// expected-error@+1 {{failed to legalize operation 'cir.func'}}
-cir.func @alias() alias(@original)
+// expected-error@+2 {{convert-cir-to-core: unsupported variable alias @alias of @original, which is not a variable}}
+// expected-error@+1 {{failed to legalize operation 'cir.global'}}
+cir.global external @alias alias(@original) : !s32i
+}
+
+// -----
+
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+2 {{convert-cir-to-core: unsupported symbol list @llvm.unknown}}
+// expected-error@+1 {{failed to legalize operation 'cir.global'}}
+cir.global "private" appending @llvm.unknown = #cir.zero : !cir.array<!cir.ptr<!cir.void> x 1>
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+1 {{convert-cir-to-core: unsupported constructor or destructor @constructor with parameters}}
+cir.func @constructor(%a: !s32i) global_ctor {
+  cir.return
+}
+}
+
+// -----
+
+!s64i = !cir.int<s, 64>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+1 {{convert-cir-to-core: unsupported signature of main}}
+cir.func @main(%a: !s64i) {
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func private @setjmp(!cir.ptr<!s32i>) -> !s32i attributes {returns_twice}
+cir.func @save(%a: !cir.ptr<!s32i>) {
+// expected-error@+2 {{convert-cir-to-core: unsupported nonlocal jump through @setjmp}}
+// expected-error@+1 {{failed to legalize operation 'cir.call'}}
+  %0 = cir.call @setjmp(%a) {returns_twice} : (!cir.ptr<!s32i>) -> !s32i
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func private @longjmp(!cir.ptr<!s32i>, !s32i)
+cir.func @restore(%a: !cir.ptr<!s32i>, %b: !s32i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported nonlocal jump through @longjmp}}
+// expected-error@+1 {{failed to legalize operation 'cir.call'}}
+  cir.call @longjmp(%a, %b) : (!cir.ptr<!s32i>, !s32i) -> ()
+  cir.return
+}
 }
 
 // -----

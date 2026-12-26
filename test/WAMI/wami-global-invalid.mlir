@@ -142,3 +142,33 @@ wami.global @not_a_relocation size 4 align 4 initializer "\00\00\00\00" relocati
 wami.global @duplicate size 4 align 4
 // expected-error @+1 {{redefinition of symbol named 'duplicate'}}
 wami.global @duplicate size 4 align 4
+
+// -----
+
+wami.global @target size 4 align 4
+// expected-error @+1 {{'wami.global' op alias must not have size, alignment, initializer, relocations or retain}}
+wami.global @sized_alias alias @target size 4 align 4
+
+// -----
+
+wami.global @target size 4 align 4
+// expected-error @+1 {{'wami.global' op alias must not be external}}
+wami.global private @external_alias external alias @target
+
+// -----
+
+// expected-error @+1 {{'wami.global' op alias target @missing does not reference the definition of a wami.global}}
+wami.global @alias_of_nothing alias @missing
+
+// -----
+
+wami.global private @declaration external
+// expected-error @+1 {{'wami.global' op alias target @declaration does not reference the definition of a wami.global}}
+wami.global @alias_of_declaration alias @declaration
+
+// -----
+
+wami.global @target size 4 align 4
+wami.global @alias alias @target
+// expected-error @+1 {{'wami.global' op alias target @alias does not reference the definition of a wami.global}}
+wami.global @alias_of_alias alias @alias

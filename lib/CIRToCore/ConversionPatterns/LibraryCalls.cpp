@@ -13,6 +13,7 @@
 #include "CIRToCore/ConversionPatterns/LibraryCalls.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
 #include "CIRToCore/ConversionPatterns/MemoryAccess.h"
+#include "CIRToCore/ConversionPatterns/PassedValues.h"
 
 namespace mlir::cirtocore {
 
@@ -75,17 +76,15 @@ FailureOr<Value> callLibraryFunction(ConversionContext &context,
     assert((passing.kind == PassingKind::Direct ||
             passing.kind == PassingKind::Extend) &&
            "library functions take scalars");
-    coreArguments.push_back(createPassedValue(builder, loc, passing, argument));
+    coreArguments.push_back(
+        createPassedValue(context, builder, loc, passing, argument));
   }
   auto call = func::CallOp::create(
       builder, loc, *callee, signature->coreType.getResults(), coreArguments);
   if (signature->returnsThroughPointer())
     return loadValue(context, builder, loc, result.sourceType,
                      coreArguments.front());
-  FailureOr<Type> resultType = context.convertType(result.sourceType, loc);
-  if (failed(resultType))
-    return failure();
-  return createReceivedValue(builder, loc, call.getResult(0), *resultType);
+  return createReceivedValue(context, builder, loc, result, call.getResult(0));
 }
 
 std::string getMathFunctionName(StringRef doubleName, Type type) {

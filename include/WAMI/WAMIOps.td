@@ -456,6 +456,7 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     wami.global [private] [weak] [constant] [retain] @name
         size N align A [initializer "<bytes>"] [relocations [...]]
     wami.global private [weak] [constant] @name external
+    wami.global [private] [weak] [constant] @name alias @target
     ```
 
     Definition:
@@ -477,6 +478,11 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     It has neither size, alignment, initializer, relocations nor `retain`, and
     like every MLIR symbol declaration it must have `private` visibility.
 
+    Alias: `alias @target` defines an additional symbol for the object that
+    `@target` defines. `@target` must be a definition, not a declaration or
+    another alias. The alias has its own binding (`private`, `weak`) but no
+    size, alignment, initializer, relocations or `retain` of its own.
+
     Example:
     ```mlir
     wami.global @counter size 4 align 4
@@ -491,6 +497,7 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
           #wami.relocation<offset = 4, kind = data, symbol = @greeting,
                            addend = 2>]
     wami.global private @stdout external
+    wami.global weak @counter_alias alias @counter
     ```
   }];
   let arguments = (ins
@@ -503,16 +510,18 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     OptionalAttr<WAMI_ByteSizeAttr>:$size,
     OptionalAttr<WAMI_AlignmentAttr>:$alignment,
     OptionalAttr<StrAttr>:$initializer,
-    OptionalAttr<WAMI_RelocationArrayAttr>:$relocations
+    OptionalAttr<WAMI_RelocationArrayAttr>:$relocations,
+    OptionalAttr<FlatSymbolRefAttr>:$aliasee
   );
   let assemblyFormat = [{
     custom<GlobalHeader>($sym_visibility, $weak, $constant, $retain, $sym_name)
-    (`external` $external^)? (`size` $size^)? (`align` $alignment^)?
+    (`external` $external^)? (`alias` $aliasee^)? (`size` $size^)? (`align` $alignment^)?
     (`initializer` $initializer^)? (`relocations` $relocations^)? attr-dict
   }];
   let hasVerifier = 1;
   let extraClassDeclaration = [{
     bool isDeclaration() { return getExternal(); }
+    bool isAlias() { return getAliasee().has_value(); }
     ::llvm::SmallVector<::mlir::wami::RelocationAttr> getRelocationList();
   }];
 }
