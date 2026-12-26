@@ -86,4 +86,28 @@ cir.func @unreachable_blocks_are_erased(%a: !s32i) -> !s32i {
   cir.br ^bb1
 }
 
+// CHECK-LABEL: func.func @switch_on_a_wide_integer(
+// CHECK:       ^bb1(%[[SCRUTINEE:.*]]: i128):
+// CHECK:         %[[FIRST:.*]] = arith.constant -1 : i128
+// CHECK:         %[[IS_FIRST:.*]] = arith.cmpi eq, %[[SCRUTINEE]], %[[FIRST]] : i128
+// CHECK:         cf.cond_br %[[IS_FIRST]], ^[[DESTINATION:bb[0-9]+]](%[[A:.*]] : i32), ^[[NEXT:bb[0-9]+]]
+// CHECK:       ^[[NEXT]]:
+// CHECK:         %[[SECOND:.*]] = arith.constant 3 : i128
+// CHECK:         %[[IS_SECOND:.*]] = arith.cmpi eq, %[[SCRUTINEE]], %[[SECOND]] : i128
+// CHECK:         cf.cond_br %[[IS_SECOND]], ^[[OTHER:bb[0-9]+]], ^[[LAST:bb[0-9]+]]
+// CHECK:       ^[[LAST]]:
+// CHECK:         cf.br ^[[DESTINATION]](%[[B:.*]] : i32)
+cir.func @switch_on_a_wide_integer(%scrutinee: !cir.int<s, 128>) -> !cir.int<s, 32> {
+  %a = cir.const #cir.int<1> : !cir.int<s, 32>
+  %b = cir.const #cir.int<2> : !cir.int<s, 32>
+  cir.switch.flat %scrutinee : !cir.int<s, 128>, ^bb1(%b : !cir.int<s, 32>) [
+    -1: ^bb1(%a : !cir.int<s, 32>),
+    3: ^bb2
+  ]
+^bb1(%result: !cir.int<s, 32>):
+  cir.return %result : !cir.int<s, 32>
+^bb2:
+  cir.return %a : !cir.int<s, 32>
+}
+
 }

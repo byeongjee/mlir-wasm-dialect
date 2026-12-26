@@ -62,12 +62,6 @@ struct SwitchFlatOpLowering : CIRToCorePattern<cir::SwitchFlatOp> {
   LogicalResult
   matchAndRewrite(cir::SwitchFlatOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    Value condition = adaptor.getCondition();
-    auto conditionType = cast<IntegerType>(condition.getType());
-    if (conditionType.getWidth() > maxSwitchWidth)
-      return unsupported(op.getLoc(),
-                         "switch on " + describe(op.getCondition().getType()));
-
     SmallVector<APInt> caseValues;
     for (Attribute caseValue : op.getCaseValues())
       caseValues.push_back(cast<cir::IntAttr>(caseValue).getValue());
@@ -75,13 +69,53 @@ struct SwitchFlatOpLowering : CIRToCorePattern<cir::SwitchFlatOp> {
     for (unsigned index = 0; index < caseValues.size(); ++index)
       caseOperands.push_back(adaptor.getCaseOperands()[index]);
 
+    Value condition = adaptor.getCondition();
+    if (cast<IntegerType>(condition.getType()).getWidth() > maxSwitchWidth) {
+      createCompareChain(op, adaptor, caseValues, caseOperands, rewriter);
+      return success();
+    }
+
     rewriter.replaceOpWithNewOp<cf::SwitchOp>(
         op, condition, op.getDefaultDestination(), adaptor.getDefaultOperands(),
         ArrayRef<APInt>(caseValues), llvm::to_vector(op.getCaseDestinations()),
         caseOperands);
     return success();
   }
+
+private:
+  void createCompareChain(cir::SwitchFlatOp op, OpAdaptor adaptor,
+                          ArrayRef<APInt> caseValues,
+                          ArrayRef<ValueRange> caseOperands,
+                          ConversionPatternRewriter &rewriter) const;
 };
+
+void SwitchFlatOpLowering::createCompareChain(
+    cir::SwitchFlatOp op, OpAdaptor adaptor, ArrayRef<APInt> caseValues,
+    ArrayRef<ValueRange> caseOperands,
+    ConversionPatternRewriter &rewriter) const {
+  Location loc = op.getLoc();
+  Value condition = adaptor.getCondition();
+  Region *region = op->getParentRegion();
+  Region::iterator afterSwitch = std::next(op->getBlock()->getIterator());
+  rewriter.setInsertionPoint(op);
+  for (auto [value, destination, operands] :
+       llvm::zip_equal(caseValues, op.getCaseDestinations(), caseOperands)) {
+    Value caseValue = arith::ConstantOp::create(
+        rewriter, loc, condition.getType(),
+        rewriter.getIntegerAttr(condition.getType(), value));
+    Value matches = arith::CmpIOp::create(
+        rewriter, loc, arith::CmpIPredicate::eq, condition, caseValue);
+    OpBuilder::InsertPoint comparison = rewriter.saveInsertionPoint();
+    Block *nextComparison = rewriter.createBlock(region, afterSwitch);
+    rewriter.restoreInsertionPoint(comparison);
+    cf::CondBranchOp::create(rewriter, loc, matches, destination, operands,
+                             nextComparison, ValueRange());
+    rewriter.setInsertionPointToEnd(nextComparison);
+  }
+  cf::BranchOp::create(rewriter, loc, op.getDefaultDestination(),
+                       adaptor.getDefaultOperands());
+  rewriter.eraseOp(op);
+}
 
 struct ReturnOpLowering : CIRToCorePattern<cir::ReturnOp> {
   using CIRToCorePattern::CIRToCorePattern;
