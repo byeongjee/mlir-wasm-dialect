@@ -63,131 +63,61 @@ public:
     addConversion(
         [ctx](MemRefType type) -> Type { return IntegerType::get(ctx, 32); });
 
-    // Source materialization: convert from converted types back to source types
-    // This handles LocalRefType -> value type conversion via local_get
-    addSourceMaterialization([](OpBuilder &builder, Type type,
-                                ValueRange inputs, Location loc) -> Value {
-      if (inputs.size() != 1)
-        return nullptr;
+    addSourceMaterialization(materializeConversion);
+    addTargetMaterialization(materializeConversion);
+  }
 
-      Value input = inputs[0];
-      Type inputType = input.getType();
+private:
+  /// The wasm type a function parameter of scalar \p type is stored as, or
+  /// null when \p type is not a scalar held in an i32 or i64 local.
+  static Type getLocalStorageType(Type type) {
+    if (isa<IndexType, MemRefType>(type))
+      return IntegerType::get(type.getContext(), 32);
+    if (auto intType = dyn_cast<IntegerType>(type))
+      return IntegerType::get(type.getContext(),
+                              intType.getWidth() <= 32 ? 32 : 64);
+    return Type();
+  }
 
-      // If input is a LocalRefType and we need a value type, insert local_get
-      if (auto localRefType = dyn_cast<wasmssa::LocalRefType>(inputType)) {
-        Type innerType = localRefType.getElementType();
+  /// Bridges a value between its source type and its converted type while
+  /// producers and consumers are converted by different patterns (or by
+  /// different passes of the split pipeline):
+  /// - a function parameter (`local ref`) is read with `local_get`, followed
+  ///   by a reconcilable cast when the requested type is the unconverted
+  ///   form (i1, index, memref) of the local's type;
+  /// - an integer constant is re-created at the requested type;
+  /// - everything else gets an unrealized conversion cast.
+  static Value materializeConversion(OpBuilder &builder, Type type,
+                                     ValueRange inputs, Location loc) {
+    if (inputs.size() != 1)
+      return nullptr;
+    Value input = inputs[0];
 
-        // Case 1: innerType exactly matches requested type - use local_get
-        if (innerType == type) {
-          return wasmssa::LocalGetOp::create(builder, loc, input);
-        }
-
-        // Case 2: innerType is the converted form of requested type
-        // e.g., LocalRefType(i32) -> i1, where i1 converts to i32
-        // Check if type is a small integer that would convert to innerType
-        if (auto intType = dyn_cast<IntegerType>(type)) {
-          Type expectedConverted = IntegerType::get(
-              type.getContext(), intType.getWidth() <= 32 ? 32 : 64);
-          if (innerType == expectedConverted) {
-            // Extract via local_get, then create a reconcilable cast
-            Value extracted = wasmssa::LocalGetOp::create(builder, loc, input);
-            return UnrealizedConversionCastOp::create(builder, loc, type,
-                                                      extracted)
-                .getResult(0);
-          }
-        }
-
-        // Case 3: type is MemRefType whose converted form matches innerType
-        // e.g., LocalRefType(i32) -> memref<?x30xf64>, where memref -> i32
-        // This arises in the split pipeline: memref conversion runs before
-        // func conversion, creating memref->i32 casts. When func conversion
-        // later wraps parameters in LocalRefType, the materializer must
-        // produce a reconcilable i32->memref cast (not local_ref->memref).
-        if (isa<MemRefType>(type) &&
-            innerType == IntegerType::get(type.getContext(), 32)) {
-          Value extracted = wasmssa::LocalGetOp::create(builder, loc, input);
-          return UnrealizedConversionCastOp::create(builder, loc, type,
-                                                    extracted)
-              .getResult(0);
-        }
+    if (auto localRefType = dyn_cast<wasmssa::LocalRefType>(input.getType())) {
+      Type storedType = localRefType.getElementType();
+      if (storedType == type)
+        return wasmssa::LocalGetOp::create(builder, loc, input);
+      if (storedType == getLocalStorageType(type)) {
+        Value stored = wasmssa::LocalGetOp::create(builder, loc, input);
+        return UnrealizedConversionCastOp::create(builder, loc, type, stored)
+            .getResult(0);
       }
+    }
 
-      // If input is a constant, create a constant of the target type directly
-      // instead of wrapping in unrealized_conversion_cast.
-      if (auto constOp = input.getDefiningOp<arith::ConstantOp>()) {
-        if (auto intAttr = dyn_cast<IntegerAttr>(constOp.getValue())) {
-          int64_t val = intAttr.getValue().getSExtValue();
-          if (auto intType = dyn_cast<IntegerType>(type))
-            return arith::ConstantOp::create(
-                builder, loc, builder.getIntegerAttr(intType, val));
-          if (isa<IndexType>(type))
-            return arith::ConstantOp::create(builder, loc,
-                                             builder.getIndexAttr(val));
-        }
+    if (auto constOp = input.getDefiningOp<arith::ConstantOp>()) {
+      if (auto intAttr = dyn_cast<IntegerAttr>(constOp.getValue())) {
+        int64_t value = intAttr.getValue().getSExtValue();
+        if (auto intType = dyn_cast<IntegerType>(type))
+          return arith::ConstantOp::create(
+              builder, loc, builder.getIntegerAttr(intType, value));
+        if (isa<IndexType>(type))
+          return arith::ConstantOp::create(builder, loc,
+                                           builder.getIndexAttr(value));
       }
+    }
 
-      return UnrealizedConversionCastOp::create(builder, loc, type, inputs)
-          .getResult(0);
-    });
-
-    // Target materialization: convert to target type when needed
-    addTargetMaterialization([](OpBuilder &builder, Type type,
-                                ValueRange inputs, Location loc) -> Value {
-      if (inputs.size() != 1)
-        return nullptr;
-
-      Value input = inputs[0];
-      Type inputType = input.getType();
-
-      // If input is a LocalRefType and we need a value type, insert local_get
-      if (auto localRefType = dyn_cast<wasmssa::LocalRefType>(inputType)) {
-        Type innerType = localRefType.getElementType();
-
-        // Case 1: innerType exactly matches requested type - use local_get
-        if (innerType == type) {
-          return wasmssa::LocalGetOp::create(builder, loc, input);
-        }
-
-        // Case 2: innerType is the converted form of requested type
-        // Check if type is a small integer that would convert to innerType
-        if (auto intType = dyn_cast<IntegerType>(type)) {
-          Type expectedConverted = IntegerType::get(
-              type.getContext(), intType.getWidth() <= 32 ? 32 : 64);
-          if (innerType == expectedConverted) {
-            Value extracted = wasmssa::LocalGetOp::create(builder, loc, input);
-            return UnrealizedConversionCastOp::create(builder, loc, type,
-                                                      extracted)
-                .getResult(0);
-          }
-        }
-
-        // Case 3: type is MemRefType whose converted form matches innerType
-        if (isa<MemRefType>(type) &&
-            innerType == IntegerType::get(type.getContext(), 32)) {
-          Value extracted = wasmssa::LocalGetOp::create(builder, loc, input);
-          return UnrealizedConversionCastOp::create(builder, loc, type,
-                                                    extracted)
-              .getResult(0);
-        }
-      }
-
-      // If input is a constant, create a constant of the target type directly
-      // instead of wrapping in unrealized_conversion_cast.
-      if (auto constOp = input.getDefiningOp<arith::ConstantOp>()) {
-        if (auto intAttr = dyn_cast<IntegerAttr>(constOp.getValue())) {
-          int64_t val = intAttr.getValue().getSExtValue();
-          if (auto intType = dyn_cast<IntegerType>(type))
-            return arith::ConstantOp::create(
-                builder, loc, builder.getIntegerAttr(intType, val));
-          if (isa<IndexType>(type))
-            return arith::ConstantOp::create(builder, loc,
-                                             builder.getIndexAttr(val));
-        }
-      }
-
-      return UnrealizedConversionCastOp::create(builder, loc, type, inputs)
-          .getResult(0);
-    });
+    return UnrealizedConversionCastOp::create(builder, loc, type, inputs)
+        .getResult(0);
   }
 };
 
