@@ -22,6 +22,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertGlobals.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "CIRToCore/LabelAddresses.h"
+#include "CIRToCore/ProgramEntry.h"
 #include "CIRToCore/StaticInitialization.h"
 #include "WAMI/WAMIDialect.h"
 
@@ -119,7 +120,8 @@ public:
       signalPassFailure();
       return;
     }
-    if (failed(lowerStaticInitialization(context))) {
+    if (failed(lowerStaticInitialization(context)) ||
+        failed(createProgramEntry(module))) {
       signalPassFailure();
       return;
     }

@@ -178,3 +178,13 @@ cir.func @constructor(%a: !s32i) global_ctor {
   cir.return
 }
 }
+
+// -----
+
+!s64i = !cir.int<s, 64>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+1 {{convert-cir-to-core: unsupported signature of main}}
+cir.func @main(%a: !s64i) {
+  cir.return
+}
+}
