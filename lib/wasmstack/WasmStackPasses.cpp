@@ -400,12 +400,6 @@ public:
     for (auto tag : module.getOps<wami::TagOp>())
       tagsToConvert.push_back(tag);
 
-    if (importsToConvert.empty() && funcsToConvert.empty() &&
-        globalsToConvert.empty() && dataToConvert.empty() &&
-        dataObjectsToConvert.empty() && typeFuncsToConvert.empty() &&
-        typeContsToConvert.empty() && tagsToConvert.empty())
-      return;
-
     // Emit a default linear memory when memory ops or malloc/free runtime
     // imports are present.
     bool needsLinearMemory = !dataToConvert.empty();
