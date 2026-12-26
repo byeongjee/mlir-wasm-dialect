@@ -22,6 +22,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertFunc.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertGlobals.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertVectors.h"
 #include "WAMI/WAMIDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -51,6 +52,7 @@ static void populateCIRToCorePatterns(ConversionContext &context,
   populateCIRConvertGlobalsPatterns(context, patterns);
   populateCIRConvertMemoryPatterns(context, patterns);
   populateCIRConvertComplexPatterns(context, patterns);
+  populateCIRConvertVectorsPatterns(context, patterns);
 }
 
 /// The conversion driver never visits unreachable blocks, which would leave
