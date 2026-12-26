@@ -134,12 +134,12 @@ cir.func @atomic_load(%p: !cir.ptr<!s32i>) -> !s32i {
 
 // -----
 
-!u32i = !cir.int<u, 32>
+!u8i = !cir.int<u, 8>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.func @operation_without_a_pattern(%a: !u32i) -> !u32i {
-// expected-error@+1 {{failed to legalize operation 'cir.byte_swap'}}
-  %0 = cir.byte_swap %a : !u32i
-  cir.return %0 : !u32i
+cir.func @operation_without_a_pattern() -> !cir.ptr<!u8i> {
+// expected-error@+1 {{failed to legalize operation 'cir.address_of_return_address'}}
+  %0 = cir.address_of_return_address : !cir.ptr<!u8i>
+  cir.return %0 : !cir.ptr<!u8i>
 }
 }
 

@@ -14,6 +14,7 @@
 #include "CIRToCore/CIRToCorePasses.h"
 #include "CIRToCore/ConversionContext.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertArithmetic.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertBitfields.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCalls.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCasts.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertConstants.h"
@@ -49,6 +50,7 @@ static void populateCIRToCorePatterns(ConversionContext &context,
   populateCIRConvertFuncPatterns(context, patterns);
   populateCIRConvertGlobalsPatterns(context, patterns);
   populateCIRConvertMemoryPatterns(context, patterns);
+  populateCIRConvertBitfieldsPatterns(context, patterns);
 }
 
 /// The conversion driver never visits unreachable blocks, which would leave
