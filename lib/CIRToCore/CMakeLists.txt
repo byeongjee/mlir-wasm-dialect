@@ -7,16 +7,19 @@ add_mlir_dialect_library(
   WasmABI.cpp
   ConversionPatterns/CIRConvertArithmetic.cpp
   ConversionPatterns/CIRConvertBitfields.cpp
+  ConversionPatterns/CIRConvertBuiltins.cpp
   ConversionPatterns/CIRConvertCalls.cpp
   ConversionPatterns/CIRConvertCasts.cpp
   ConversionPatterns/CIRConvertConstants.cpp
   ConversionPatterns/CIRConvertControlFlow.cpp
+  ConversionPatterns/CIRConvertFloatBuiltins.cpp
   ConversionPatterns/CIRConvertFunc.cpp
   ConversionPatterns/CIRConvertGlobals.cpp
   ConversionPatterns/CIRConvertInlineAsm.cpp
   ConversionPatterns/CIRConvertIntegerBuiltins.cpp
   ConversionPatterns/CIRConvertMemory.cpp
   ConversionPatterns/ConversionUtils.cpp
+  ConversionPatterns/LibraryCalls.cpp
   ConversionPatterns/MemoryAccess.cpp
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/CIRToCore
