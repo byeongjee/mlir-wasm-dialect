@@ -37,28 +37,30 @@ ClangIR to core dialects (the `cir-*` passes are part of Clang):
 
 Structured control flow:
 
-6. `erase-unreachable-blocks`: `lift-cf-to-scf` rejects unreachable blocks.
-7. `lift-cf-to-scf`: lifts the control-flow graph to `scf`.
-8. `canonicalize`: removes most of the values the lift introduces.
+6. `lower-setjmp`: lowers `setjmp` and `longjmp` to WebAssembly exceptions and
+   calls to wasi-libc's `libsetjmp`.
+7. `erase-unreachable-blocks`: `lift-cf-to-scf` rejects unreachable blocks.
+8. `lift-cf-to-scf`: lifts the control-flow graph to `scf`.
+9. `canonicalize`: removes most of the values the lift introduces.
 
 Legalization to what WebAssembly supports (`lib/Transforms`):
 
-9. `ub-poison-to-zero`: replaces poison by zero.
-10. `expand-f128`: expands `long double` to two `i64` and soft-float calls.
-11. `expand-wide-ints`: expands integers of 65 to 128 bits to two `i64`.
-12. `legalize-int-widths`: rewrites the remaining integers of unusual widths to
+10. `ub-poison-to-zero`: replaces poison by zero.
+11. `expand-f128`: expands `long double` to two `i64` and soft-float calls.
+12. `expand-wide-ints`: expands integers of 65 to 128 bits to two `i64`.
+13. `legalize-int-widths`: rewrites the remaining integers of unusual widths to
     `i32` or `i64`.
-13. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`,
+14. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`,
     as a binary search if it has many cases.
-14. `wami-lower-frame`: lowers stack allocations to stack pointer arithmetic.
+15. `wami-lower-frame`: lowers stack allocations to stack pointer arithmetic.
 
 WAMI backend:
 
-15. `wami-convert-scf`, `wami-convert-arith`, `wami-convert-math`,
+16. `wami-convert-scf`, `wami-convert-arith`, `wami-convert-math`,
     `wami-convert-func`: convert each dialect to WasmSSA and `wami`.
-16. `reconcile-unrealized-casts`: removes the casts the conversions leave.
-17. `convert-to-wasmstack`: stackifies WasmSSA into the `wasmstack` dialect.
-18. `verify-wasmstack`: checks stack balance and types.
+17. `reconcile-unrealized-casts`: removes the casts the conversions leave.
+18. `convert-to-wasmstack`: stackifies WasmSSA into the `wasmstack` dialect.
+19. `verify-wasmstack`: checks stack balance and types.
 
 ## Build LLVM with ClangIR
 
@@ -90,7 +92,21 @@ cmake --build build --target install
 ```
 
 Later patches depend on earlier ones, so apply them in the order of their
-numbers, as the loop does.
+numbers, as the loop does. By topic:
+
+| Patches | Topic |
+|---|---|
+| 0001, 0006, 0008, 0009 | Calls: the wasm32 C ABI, atomic arguments, K&R definitions |
+| 0002-0004, 0012, 0017, 0023, 0027 | Variable-length arrays, pointer offsets, `offsetof`, `alloca` with an alignment |
+| 0005, 0010, 0011 | `_Atomic` objects and `bool` decrement |
+| 0007, 0014, 0015 | Volatile aggregates and conditional expressions with temporaries |
+| 0013, 0022, 0026 | Vectors: shifts, three elements, bit reversal |
+| 0018-0021 | Constant initializers and record layout |
+| 0016, 0024, 0025 | Functions that are constructor and destructor, alignment and inline memory builtins |
+| 0028 | Rejects `-finstrument-functions`, which ClangIR would ignore |
+
+Patches 0016 and 0026 change the definition of the CIR dialect, so WAMI has to be
+rebuilt after they are applied.
 
 ## Build WAMI
 
@@ -161,15 +177,17 @@ baseline but not in this run, and exits with 1 if there are any. Useful options:
 ### Results
 
 At `-O0`, with GCC commit `cf12239e7a30` (1840 tests) and wasi-sdk 25,
-wasi-sdk's clang passes 1717 tests. The ClangIR frontend passes 1715 of these.
-The other two, `20210505-1` and `pr56982`, need `setjmp` and `longjmp`.
+wasi-sdk's clang passes 1717 tests. The ClangIR frontend passes all of these and
+8 more, 1725 in total. The remaining tests use features that Clang or
+WebAssembly lacks, or trap in the output of both compilers.
 
 ## Limitations
 
 - Only `-O0` is exercised. Other flags are passed to Clang, but neither the
   torture runs nor the lit tests cover them.
-- `setjmp` and `longjmp` are rejected. Clang lowers them to WebAssembly exception
-  handling, which this frontend does not do.
+- `setjmp` and `longjmp` need wasi-libc's `libsetjmp`: pass `-l setjmp` and
+  `--cflags "-O0 -mllvm -wasm-enable-sjlj"`. `__builtin_setjmp` and
+  `__builtin_longjmp` are rejected by Clang for this target.
 - Integers wider than 128 bits are not supported. Clang already rejects
   `_BitInt(N)` with N > 128 for wasm32.
 - GNU vectors are passed and returned as Clang does without `simd128`: one
@@ -182,10 +200,22 @@ The other two, `20210505-1` and `pr56982`, need `setjmp` and `longjmp`.
   wrong values, even within one object, for vectors of several `char`, `short`
   or `_Bool` elements and for some lengths of other vectors.
 - Atomic operations are lowered to plain memory accesses, because the modules
-  are single-threaded.
+  are single-threaded. Plain loads and stores of `_Atomic` objects larger than 8
+  bytes are errors, because Clang calls library functions for them, which ClangIR
+  does not support yet. wasi-sdk does not provide these functions either.
+- An `_Atomic float` passed directly as a variadic argument is not promoted to
+  `double`, so `va_arg` reads a wrong value. This is a bug of Clang that both
+  frontends share; a cast to `double` avoids it.
+- `__builtin_wasm_*` functions are errors, because ClangIR has no lowering for
+  them. `-finstrument-functions` and `-pg` are errors too.
 - Inline assembly is supported only if its template is empty or contains only
-  comments. The alternatives of an operand have to be tied to the same output.
+  comments; `nop` is an instruction and rejected. The alternatives of an operand
+  have to be tied to the same output.
 - `__attribute__((section))` is ignored on functions, as in LLVM, and rejected
   on variables for `.init_array` and `.fini_array`.
+- Long sequences of `if (...) return` nest as deeply as they are long, which
+  makes compile time quadratic: 4000 of them take about 40 seconds. A `switch`
+  is lowered to a binary search, but with tens of thousands of cases the
+  function has more locals than V8 accepts.
 - Other unsupported constructs stop `convert-cir-to-core` with an error that
   names them.

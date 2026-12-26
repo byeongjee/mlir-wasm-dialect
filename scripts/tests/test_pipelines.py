@@ -77,9 +77,9 @@ def test_unreachable_blocks_are_erased_right_before_the_lift():
 def test_blocks_survive_until_the_conversion_has_lowered_label_addresses():
     passes = pipelines.CIR_TO_WASMSTACK
 
-    assert "erase-unreachable-blocks" not in passes[
-        : passes.index("convert-cir-to-core")
-    ]
+    assert (
+        "erase-unreachable-blocks" not in passes[: passes.index("convert-cir-to-core")]
+    )
 
 
 def test_lifted_code_is_canonicalized_before_poison_is_given_a_value():
