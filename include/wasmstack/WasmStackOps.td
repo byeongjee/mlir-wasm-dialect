@@ -145,12 +145,24 @@ def WasmStack_FuncOp : WasmStack_Op<"func", [
   let description = [{
     Defines a WebAssembly function with explicit parameter and result types.
     The function body uses implicit stack operations.
+
+    In a relocatable object the function symbol has global binding unless
+    `local` (C `static`) or `weak` is given, and `init_priority(N)` lists the
+    function among the constructors the linker runs before the entry point.
+
+    ```mlir
+    wasmstack.func @helper : (i32) -> i32 local { ... }
+    wasmstack.func @setup : () -> () init_priority(65535) { ... }
+    ```
   }];
 
   let arguments = (ins
     SymbolNameAttr:$sym_name,
     TypeAttrOf<FunctionType>:$func_type,
-    OptionalAttr<StrAttr>:$export_name
+    OptionalAttr<StrAttr>:$export_name,
+    UnitAttr:$local,
+    UnitAttr:$weak,
+    OptionalAttr<I32Attr>:$init_priority
   );
   let regions = (region SizedRegion<1>:$body);
 
@@ -190,10 +202,11 @@ def WasmStack_FuncImportOp : WasmStack_Op<"import_func", [SymbolName, Symbol]> {
     SymbolNameAttr:$sym_name,
     StrAttr:$module_name,
     StrAttr:$import_name,
-    TypeAttrOf<FunctionType>:$func_type
+    TypeAttrOf<FunctionType>:$func_type,
+    UnitAttr:$weak
   );
 
-  let assemblyFormat = "$import_name `from` $module_name `as` $sym_name `:` $func_type attr-dict";
+  let assemblyFormat = "$import_name `from` $module_name `as` $sym_name `:` $func_type (`weak` $weak^)? attr-dict";
 
   let extraClassDeclaration = PublicSymbolDecls # [{
     unsigned getStackInputs() { return 0; }
@@ -924,6 +937,14 @@ def WasmStack_CallIndirectOp : WasmStack_Op<"call_indirect"> {
     unsigned getStackOutputs() {
       return getCalleeType().getNumResults();
     }
+    ::llvm::SmallVector<::mlir::Type> getStackInputTypes() {
+      auto types = llvm::to_vector(getCalleeType().getInputs());
+      types.push_back(::mlir::IntegerType::get(getContext(), 32));
+      return types;
+    }
+    ::llvm::SmallVector<::mlir::Type> getStackOutputTypes() {
+      return llvm::to_vector(getCalleeType().getResults());
+    }
   }];
 }
 
@@ -1530,5 +1551,7 @@ def WasmStack_SwitchOp : WasmStack_Op<"switch"> {
     unsigned getStackOutputs() { return 0; }
   }];
 }
+
+include "wasmstack/WasmStackLinkingOps.td"
 
 #endif // WASMSTACK_OPS

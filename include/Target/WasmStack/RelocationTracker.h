@@ -11,6 +11,7 @@
 #define TARGET_WASMSTACK_RELOCATIONTRACKER_H
 
 #include "Target/WasmStack/WasmBinaryConstants.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace mlir::wasmstack {
@@ -30,6 +31,8 @@ struct RelocationEntry {
 /// Returns true if the given relocation type uses an addend field.
 inline bool relocTypeHasAddend(uint8_t type) {
   return type ==
+             static_cast<uint8_t>(wasm::RelocType::R_WASM_MEMORY_ADDR_LEB) ||
+         type ==
              static_cast<uint8_t>(wasm::RelocType::R_WASM_MEMORY_ADDR_SLEB) ||
          type == static_cast<uint8_t>(wasm::RelocType::R_WASM_MEMORY_ADDR_I32);
 }
@@ -49,6 +52,12 @@ public:
 
   const llvm::SmallVector<RelocationEntry> &getCodeRelocations() const {
     return codeRelocs;
+  }
+
+  /// Shift every code relocation recorded since `firstEntry` by `delta` bytes.
+  void rebaseCodeRelocationsFrom(size_t firstEntry, uint32_t delta) {
+    for (RelocationEntry &entry : llvm::drop_begin(codeRelocs, firstEntry))
+      entry.offset += delta;
   }
 
   const llvm::SmallVector<RelocationEntry> &getDataRelocations() const {

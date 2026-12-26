@@ -42,14 +42,11 @@ inline LogicalResult emitWasmStackConst(OpBuilder &builder, Location loc,
 
   if (auto floatAttr = dyn_cast<FloatAttr>(valueAttr)) {
     if (floatAttr.getType().isF32()) {
-      wasmstack::F32ConstOp::create(builder, loc,
-                                    builder.getF32FloatAttr(static_cast<float>(
-                                        floatAttr.getValueAsDouble())));
+      wasmstack::F32ConstOp::create(builder, loc, floatAttr);
       return success();
     }
     if (floatAttr.getType().isF64()) {
-      wasmstack::F64ConstOp::create(
-          builder, loc, builder.getF64FloatAttr(floatAttr.getValueAsDouble()));
+      wasmstack::F64ConstOp::create(builder, loc, floatAttr);
       return success();
     }
     return failure();

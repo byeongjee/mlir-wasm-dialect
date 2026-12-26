@@ -8,7 +8,11 @@ add_mlir_dialect_library(
   LocalAllocator.cpp
   TreeWalker.cpp
   WasmStackEmitter.cpp
+  WasmStackMemoryEmitter.cpp
+  WasmStackNumericEmitter.cpp
+  WasmStackSwitchingEmitter.cpp
   VerifyWasmStack.cpp
+  WasmStackLinkingOps.cpp
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/wasmstack
   DEPENDS
@@ -24,4 +28,5 @@ add_mlir_dialect_library(
   MLIRPass
   MLIRTransforms
   MLIRWasmSSADialect
+  MLIRUBDialect
   MLIRWAMI)

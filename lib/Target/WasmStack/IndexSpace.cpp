@@ -84,6 +84,18 @@ LogicalResult IndexSpace::analyze(Operation *moduleOp) {
     }
   }
 
+  auto registerGlobal = [&](llvm::StringRef symName) {
+    uint32_t idx = globalNames.size();
+    globalIndexMap[symName] = idx;
+    globalNames.push_back(symName.str());
+  };
+
+  // Imported globals are indexed before defined globals in wasm binaries.
+  for (Operation &op : moduleOp->getRegion(0).front()) {
+    if (auto importOp = dyn_cast<GlobalImportOp>(op))
+      registerGlobal(importOp.getSymName());
+  }
+
   // Globals and memories retain declaration order.
   for (Operation &op : moduleOp->getRegion(0).front()) {
     if (auto globalOp = dyn_cast<GlobalOp>(op)) {
@@ -149,6 +161,8 @@ LogicalResult IndexSpace::analyze(Operation *moduleOp) {
       } else if (auto ifOp = dyn_cast<IfOp>(innerOp)) {
         collectControlSig(ifOp.getParamTypes(), ifOp.getResultTypes(),
                           funcOp.getContext());
+      } else if (auto callIndirectOp = dyn_cast<CallIndirectOp>(innerOp)) {
+        addFunctionType(callIndirectOp.getCalleeType());
       }
     });
   }
@@ -291,42 +305,83 @@ std::optional<uint32_t> IndexSpace::tryGetTagIndex(llvm::StringRef name) const {
   return it->second;
 }
 
+/// An undefined symbol takes its name from the import entry unless the two
+/// differ, in which case the symbol table must spell the name out.
+static bool importNeedsExplicitName(llvm::StringRef symName,
+                                    llvm::StringRef moduleName,
+                                    llvm::StringRef importName) {
+  return moduleName != "env" || importName != symName;
+}
+
+static uint32_t undefinedSymbolFlags(llvm::StringRef symName,
+                                     llvm::StringRef moduleName,
+                                     llvm::StringRef importName) {
+  uint32_t flags = wasm::WASM_SYMBOL_UNDEFINED;
+  if (importNeedsExplicitName(symName, moduleName, importName))
+    flags |= wasm::WASM_SYMBOL_EXPLICIT_NAME;
+  return flags;
+}
+
+static uint32_t bindingFlags(bool isLocal, bool isWeak) {
+  if (isLocal)
+    return wasm::WASM_SYMBOL_BINDING_LOCAL;
+  if (isWeak)
+    return wasm::WASM_SYMBOL_BINDING_WEAK;
+  return 0;
+}
+
+void IndexSpace::addSymbol(SymbolInfo symbol) {
+  symbolIndexMap[symbol.name] = symbols.size();
+  symbols.push_back(std::move(symbol));
+}
+
 void IndexSpace::buildSymbolTable(Operation *moduleOp) {
   symbols.clear();
   symbolIndexMap.clear();
+  Block &body = moduleOp->getRegion(0).front();
 
-  // Imported functions first.
-  for (Operation &op : moduleOp->getRegion(0).front()) {
+  for (Operation &op : body) {
     if (auto importOp = dyn_cast<FuncImportOp>(op)) {
       SymbolInfo sym;
       sym.kind = wasm::SymtabKind::Function;
       sym.name = importOp.getSymName().str();
       sym.elementIndex = getFuncIndex(importOp.getSymName());
-      sym.flags = wasm::WASM_SYMBOL_UNDEFINED | wasm::WASM_SYMBOL_EXPLICIT_NAME;
-      uint32_t idx = symbols.size();
-      symbolIndexMap[sym.name] = idx;
-      symbols.push_back(std::move(sym));
+      sym.flags =
+          undefinedSymbolFlags(importOp.getSymName(), importOp.getModuleName(),
+                               importOp.getImportName());
+      if (importOp.getWeak())
+        sym.flags |= wasm::WASM_SYMBOL_BINDING_WEAK;
+      addSymbol(std::move(sym));
     }
   }
 
-  // Defined functions second.
-  for (Operation &op : moduleOp->getRegion(0).front()) {
+  for (Operation &op : body) {
     if (auto funcOp = dyn_cast<FuncOp>(op)) {
       SymbolInfo sym;
       sym.kind = wasm::SymtabKind::Function;
       sym.name = funcOp.getSymName().str();
       sym.elementIndex = getFuncIndex(funcOp.getSymName());
-      sym.flags = 0;
+      sym.flags = bindingFlags(funcOp.getLocal(), funcOp.getWeak());
       if (funcOp.getExportName())
         sym.flags |= wasm::WASM_SYMBOL_EXPORTED;
-      uint32_t idx = symbols.size();
-      symbolIndexMap[sym.name] = idx;
-      symbols.push_back(std::move(sym));
+      addSymbol(std::move(sym));
     }
   }
 
-  // Globals second
-  for (Operation &op : moduleOp->getRegion(0).front()) {
+  for (Operation &op : body) {
+    if (auto importOp = dyn_cast<GlobalImportOp>(op)) {
+      SymbolInfo sym;
+      sym.kind = wasm::SymtabKind::Global;
+      sym.name = importOp.getSymName().str();
+      sym.elementIndex = getGlobalIndex(importOp.getSymName());
+      sym.flags =
+          undefinedSymbolFlags(importOp.getSymName(), importOp.getModuleName(),
+                               importOp.getImportName());
+      addSymbol(std::move(sym));
+    }
+  }
+
+  for (Operation &op : body) {
     if (auto globalOp = dyn_cast<GlobalOp>(op)) {
       SymbolInfo sym;
       sym.kind = wasm::SymtabKind::Global;
@@ -335,29 +390,38 @@ void IndexSpace::buildSymbolTable(Operation *moduleOp) {
       sym.flags = 0;
       if (globalOp.getExportName())
         sym.flags |= wasm::WASM_SYMBOL_EXPORTED;
-      uint32_t idx = symbols.size();
-      symbolIndexMap[sym.name] = idx;
-      symbols.push_back(std::move(sym));
+      addSymbol(std::move(sym));
     }
   }
 
-  // Data segments third
   uint32_t segmentIndex = 0;
-  for (Operation &op : moduleOp->getRegion(0).front()) {
+  for (Operation &op : body) {
     if (auto dataOp = dyn_cast<DataOp>(op)) {
       SymbolInfo sym;
       sym.kind = wasm::SymtabKind::Data;
-      // Use a synthetic name for data segments
       sym.name = (".data." + llvm::Twine(segmentIndex)).str();
-      sym.elementIndex = 0;
       sym.flags = wasm::WASM_SYMBOL_BINDING_LOCAL;
-      sym.segment = segmentIndex;
-      sym.offset = 0;
+      sym.segment = segmentIndex++;
       sym.size = dataOp.getData().size();
-      uint32_t idx = symbols.size();
-      symbolIndexMap[sym.name] = idx;
-      symbols.push_back(std::move(sym));
-      segmentIndex++;
+      addSymbol(std::move(sym));
+    } else if (auto objectOp = dyn_cast<DataObjectOp>(op)) {
+      SymbolInfo sym;
+      sym.kind = wasm::SymtabKind::Data;
+      sym.name = objectOp.getSymName().str();
+      sym.flags = bindingFlags(objectOp.getLocal(), objectOp.getWeak());
+      if (objectOp.getRetain())
+        sym.flags |= wasm::WASM_SYMBOL_NO_STRIP;
+      sym.segment = segmentIndex++;
+      sym.size = objectOp.getSize();
+      addSymbol(std::move(sym));
+    } else if (auto importOp = dyn_cast<DataImportOp>(op)) {
+      SymbolInfo sym;
+      sym.kind = wasm::SymtabKind::Data;
+      sym.name = importOp.getSymName().str();
+      sym.flags = wasm::WASM_SYMBOL_UNDEFINED;
+      if (importOp.getWeak())
+        sym.flags |= wasm::WASM_SYMBOL_BINDING_WEAK;
+      addSymbol(std::move(sym));
     }
   }
 }
@@ -374,6 +438,15 @@ IndexSpace::tryGetSymbolIndex(llvm::StringRef name) const {
   if (it == symbolIndexMap.end())
     return std::nullopt;
   return it->second;
+}
+
+std::optional<uint32_t>
+IndexSpace::tryGetSymbolIndex(llvm::StringRef name,
+                              wasm::SymtabKind kind) const {
+  std::optional<uint32_t> index = tryGetSymbolIndex(name);
+  if (!index || symbols[*index].kind != kind)
+    return std::nullopt;
+  return index;
 }
 
 } // namespace mlir::wasmstack

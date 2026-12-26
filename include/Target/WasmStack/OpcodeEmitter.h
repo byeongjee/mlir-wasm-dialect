@@ -70,6 +70,15 @@ private:
   bool emitCallOp(Operation *op);
   bool emitStackSwitchingOp(Operation *op);
   bool emitMiscOp(Operation *op);
+  bool emitLinkingOp(Operation *op);
+  bool emitSignExtendOp(Operation *op);
+  bool emitBulkMemoryOp(Operation *op);
+
+  /// Emit `i32.const` whose immediate the linker patches to the address or
+  /// table index of `symbol`.
+  bool emitRelocatedI32Const(Operation *op, llvm::StringRef symbol,
+                             wasm::SymtabKind symbolKind,
+                             wasm::RelocType relocType, int32_t addend);
 
   /// Get the type-dispatched opcode for a binary/unary/compare operation.
   std::optional<uint8_t> getTypedOpcode(llvm::StringRef opName,

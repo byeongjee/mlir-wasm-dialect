@@ -125,6 +125,12 @@ bool OpcodeEmitter::emitOperation(Operation *op) {
     return true;
   if (emitMiscOp(op))
     return true;
+  if (isa<DataAddressOp, TableIndexOp>(op))
+    return emitLinkingOp(op);
+  if (emitSignExtendOp(op))
+    return true;
+  if (emitBulkMemoryOp(op))
+    return true;
 
   // Skip local declarations (handled in code section preamble)
   if (isa<LocalOp>(op))
@@ -151,12 +157,15 @@ bool OpcodeEmitter::emitConstOp(Operation *op) {
   }
   if (auto constOp = dyn_cast<F32ConstOp>(op)) {
     writer.writeByte(wc::Opcode::F32Const);
-    writer.writeF32(constOp.getValue().convertToFloat());
+    writer.writeU32LE(static_cast<uint32_t>(
+        constOp.getValue().bitcastToAPInt().getZExtValue()));
     return true;
   }
   if (auto constOp = dyn_cast<F64ConstOp>(op)) {
     writer.writeByte(wc::Opcode::F64Const);
-    writer.writeF64(constOp.getValue().convertToDouble());
+    uint64_t bits = constOp.getValue().bitcastToAPInt().getZExtValue();
+    writer.writeU32LE(static_cast<uint32_t>(bits));
+    writer.writeU32LE(static_cast<uint32_t>(bits >> 32));
     return true;
   }
   return false;

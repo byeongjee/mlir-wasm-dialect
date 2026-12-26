@@ -7,10 +7,8 @@
 // WebAssembly import from env.malloc.
 // CHECK: Import[3]:
 // CHECK-DAG: <- env.__linear_memory
-// CHECK-DAG: <malloc>
-// CHECK-DAG: <- env.malloc
-// CHECK-DAG: <free>
-// CHECK-DAG: <- env.free
+// CHECK-DAG: <env.malloc> <- env.malloc
+// CHECK-DAG: <env.free> <- env.free
 
 func.func @alloc_and_free() -> i32 {
   %m = memref.alloc() : memref<4xi32>

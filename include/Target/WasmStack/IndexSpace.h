@@ -135,10 +135,15 @@ public:
 
   /// Symbol information for the linking section symbol table.
   struct SymbolInfo {
-    wasm::SymtabKind kind;
+    wasm::SymtabKind kind = wasm::SymtabKind::Function;
     std::string name;
-    uint32_t elementIndex; // index in its wasm index space
-    uint32_t flags;        // WASM_SYMBOL_* flags
+
+    bool isUndefined() const { return flags & wasm::WASM_SYMBOL_UNDEFINED; }
+    bool hasExplicitName() const {
+      return flags & wasm::WASM_SYMBOL_EXPLICIT_NAME;
+    }
+    uint32_t elementIndex = 0; // index in its wasm index space
+    uint32_t flags = 0;        // WASM_SYMBOL_* flags
     // Data symbols only:
     uint32_t segment = 0; // data segment index
     uint32_t offset = 0;  // offset within segment
@@ -154,11 +159,17 @@ public:
   /// Try to get the symbol index for a given name.
   std::optional<uint32_t> tryGetSymbolIndex(llvm::StringRef name) const;
 
+  /// Try to get the index of the symbol `name` if it has the given kind.
+  std::optional<uint32_t> tryGetSymbolIndex(llvm::StringRef name,
+                                            wasm::SymtabKind kind) const;
+
   /// Get all symbols in order.
   const llvm::SmallVector<SymbolInfo> &getSymbols() const { return symbols; }
 
 private:
   uint32_t toGlobalTypeIndex(uint32_t funcSigOrdinal) const;
+
+  void addSymbol(SymbolInfo symbol);
 
   /// De-duplicated type signatures.
   llvm::SmallVector<FuncSig> types;

@@ -27,14 +27,21 @@ using namespace mlir::wasmstack;
 // FuncOp
 //===----------------------------------------------------------------------===//
 
+static ParseResult parseOptionalUnitKeyword(OpAsmParser &parser,
+                                            OperationState &result,
+                                            StringRef keyword,
+                                            StringAttr attrName) {
+  if (succeeded(parser.parseOptionalKeyword(keyword)))
+    result.addAttribute(attrName, parser.getBuilder().getUnitAttr());
+  return success();
+}
+
 ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
-  // Parse: @name : (argTypes) -> (resultTypes) [export("name")] { body }
   StringAttr nameAttr;
   if (parser.parseSymbolName(nameAttr, SymbolTable::getSymbolAttrName(),
                              result.attributes))
     return failure();
 
-  // Parse the function type
   FunctionType fnType;
   if (parser.parseColonType(fnType))
     return failure();
@@ -42,25 +49,36 @@ ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
   result.addAttribute(FuncOp::getFuncTypeAttrName(result.name),
                       TypeAttr::get(fnType));
 
-  // Parse optional export attribute
+  if (parseOptionalUnitKeyword(parser, result, "local",
+                               FuncOp::getLocalAttrName(result.name)) ||
+      parseOptionalUnitKeyword(parser, result, "weak",
+                               FuncOp::getWeakAttrName(result.name)))
+    return failure();
+
   if (succeeded(parser.parseOptionalKeyword("export"))) {
     StringAttr exportName;
     if (parser.parseLParen() || parser.parseAttribute(exportName) ||
         parser.parseRParen())
       return failure();
-    result.addAttribute("export_name", exportName);
+    result.addAttribute(FuncOp::getExportNameAttrName(result.name), exportName);
   }
 
-  // Parse optional attributes
+  if (succeeded(parser.parseOptionalKeyword("init_priority"))) {
+    int32_t priority;
+    if (parser.parseLParen() || parser.parseInteger(priority) ||
+        parser.parseRParen())
+      return failure();
+    result.addAttribute(FuncOp::getInitPriorityAttrName(result.name),
+                        parser.getBuilder().getI32IntegerAttr(priority));
+  }
+
   if (parser.parseOptionalAttrDictWithKeyword(result.attributes))
     return failure();
 
-  // Parse the body region
   auto *body = result.addRegion();
   if (parser.parseRegion(*body))
     return failure();
 
-  // Ensure single block
   if (body->empty())
     body->emplaceBlock();
 
@@ -72,13 +90,19 @@ void FuncOp::print(OpAsmPrinter &p) {
   p.printSymbolName(getSymName());
   p << " : " << getFuncType();
 
-  if (auto exportName = getExportNameAttr()) {
+  if (getLocal())
+    p << " local";
+  if (getWeak())
+    p << " weak";
+  if (auto exportName = getExportNameAttr())
     p << " export(" << exportName << ")";
-  }
+  if (auto priority = getInitPriority())
+    p << " init_priority(" << static_cast<int32_t>(*priority) << ")";
 
   p.printOptionalAttrDictWithKeyword(
       (*this)->getAttrs(),
-      {getFuncTypeAttrName(), getSymNameAttrName(), "export_name"});
+      {getFuncTypeAttrName(), getSymNameAttrName(), getExportNameAttrName(),
+       getLocalAttrName(), getWeakAttrName(), getInitPriorityAttrName()});
 
   p << ' ';
   p.printRegion(getBody(), /*printEntryBlockArgs=*/false,
@@ -89,6 +113,18 @@ LogicalResult FuncOp::verify() {
   // Verify the function body is not empty (has at least one block)
   if (getBody().empty())
     return emitOpError("expected non-empty function body");
+
+  if (getLocal() && getWeak())
+    return emitOpError("cannot be both local and weak");
+  if (getLocal() && getExportName())
+    return emitOpError("a local function cannot be exported");
+
+  if (getInitPriority()) {
+    if (getFuncType().getNumInputs() != 0 || getFuncType().getNumResults() != 0)
+      return emitOpError("an init function must have type () -> ()");
+    if (static_cast<int32_t>(*getInitPriority()) < 0)
+      return emitOpError("init_priority must not be negative");
+  }
 
   return success();
 }

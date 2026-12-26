@@ -13,6 +13,7 @@
 #include "Target/WasmStack/RelocationTracker.h"
 #include "Target/WasmStack/WasmBinaryConstants.h"
 #include "wasmstack/WasmStackOps.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 using namespace mlir::wasmstack;
@@ -83,65 +84,138 @@ static LogicalResult emitTypeSection(BinaryWriter &output,
   return success();
 }
 
+namespace {
+
+/// One entry of the Data section together with its linking metadata.
+struct DataSegment {
+  Operation *op = nullptr;
+  std::string name;
+  uint32_t p2align = 0;
+  uint32_t flags = 0;
+  uint32_t virtualAddress = 0;
+  uint32_t size = 0;
+};
+
+} // namespace
+
+static constexpr uint64_t wasmPageSize = 65536;
+
+/// The linker merges segments by name prefix and zero-fills every segment
+/// named `.bss*` regardless of its bytes, so the prefix must follow the
+/// content rather than the declaration.
+static std::string segmentNameFor(DataObjectOp objectOp) {
+  StringRef prefix = objectOp.isZeroInitialized() ? ".bss."
+                     : objectOp.getConstant()     ? ".rodata."
+                                                  : ".data.";
+  return (prefix + objectOp.getSymName()).str();
+}
+
+/// Collects the data segments in Data-section order. Linker-placed objects
+/// get a running aligned address so the object file is self-consistent; the
+/// linker ignores it.
+static SmallVector<DataSegment> collectDataSegments(Operation *moduleOp) {
+  SmallVector<DataSegment> segments;
+  uint64_t nextFreeAddress = 0;
+  for (Operation &op : moduleOp->getRegion(0).front()) {
+    DataSegment segment;
+    segment.op = &op;
+    if (auto dataOp = dyn_cast<DataOp>(op)) {
+      segment.name = (".data." + llvm::Twine(segments.size())).str();
+      segment.virtualAddress = dataOp.getOffset();
+      segment.size = dataOp.getData().size();
+    } else if (auto objectOp = dyn_cast<DataObjectOp>(op)) {
+      segment.name = segmentNameFor(objectOp);
+      segment.p2align = llvm::Log2_64(objectOp.getAlignment());
+      segment.flags = objectOp.getRetain() ? wc::WASM_SEGMENT_FLAG_RETAIN : 0;
+      segment.virtualAddress =
+          llvm::alignTo(nextFreeAddress, objectOp.getAlignment());
+      segment.size = objectOp.getSize();
+    } else {
+      continue;
+    }
+    nextFreeAddress = std::max<uint64_t>(
+        nextFreeAddress, uint64_t(segment.virtualAddress) + segment.size);
+    segments.push_back(std::move(segment));
+  }
+  return segments;
+}
+
+static uint64_t pagesCovering(ArrayRef<DataSegment> segments) {
+  uint64_t dataEnd = 0;
+  for (const DataSegment &segment : segments)
+    dataEnd = std::max<uint64_t>(dataEnd, uint64_t(segment.virtualAddress) +
+                                              segment.size);
+  return llvm::divideCeil(dataEnd, wasmPageSize);
+}
+
+static LogicalResult writeImportedFuncType(BinaryWriter &section,
+                                           IndexSpace &indexSpace,
+                                           FuncImportOp importOp) {
+  auto typeIdx = indexSpace.tryGetTypeIndex(toFuncSig(importOp.getFuncType()));
+  if (!typeIdx)
+    return importOp.emitOpError(
+        "import signature was not indexed in type section");
+  section.writeULEB128(*typeIdx);
+  return success();
+}
+
 /// Emit the import section (section 2).
-/// In relocatable mode, defined memories become imports so that wasm-ld can
-/// manage the linear memory layout.
+/// A relocatable object always imports env.__linear_memory, as clang does:
+/// wasm-ld owns the linear memory layout.
 static LogicalResult emitImportSection(BinaryWriter &output,
                                        IndexSpace &indexSpace,
                                        Operation *moduleOp, bool relocatable) {
-  SmallVector<FuncImportOp> funcImports;
-  for (Operation &op : moduleOp->getRegion(0).front()) {
-    if (auto importOp = dyn_cast<FuncImportOp>(op))
-      funcImports.push_back(importOp);
-  }
+  Block &body = moduleOp->getRegion(0).front();
+  uint32_t importCount = 0;
+  BinaryWriter entries;
 
-  // In relocatable mode, defined memories become imports so that wasm-ld
-  // manages the unified linear memory.
-  SmallVector<MemoryOp> memoryOps;
   if (relocatable) {
-    for (Operation &op : moduleOp->getRegion(0).front()) {
-      if (auto memOp = dyn_cast<MemoryOp>(op))
-        memoryOps.push_back(memOp);
-    }
+    entries.writeString("env");
+    entries.writeString("__linear_memory");
+    entries.writeByte(static_cast<uint8_t>(wc::ImportKind::Memory));
+    entries.writeByte(static_cast<uint8_t>(wc::LimitKind::Min));
+    entries.writeULEB128(pagesCovering(collectDataSegments(moduleOp)));
+    ++importCount;
   }
 
-  uint32_t totalImports = funcImports.size() + memoryOps.size();
-  if (totalImports == 0)
+  for (FuncImportOp importOp : body.getOps<FuncImportOp>()) {
+    entries.writeString(importOp.getModuleName());
+    entries.writeString(importOp.getImportName());
+    entries.writeByte(static_cast<uint8_t>(wc::ImportKind::Func));
+    if (failed(writeImportedFuncType(entries, indexSpace, importOp)))
+      return failure();
+    ++importCount;
+  }
+
+  for (GlobalImportOp importOp : body.getOps<GlobalImportOp>()) {
+    entries.writeString(importOp.getModuleName());
+    entries.writeString(importOp.getImportName());
+    entries.writeByte(static_cast<uint8_t>(wc::ImportKind::Global));
+    if (!entries.writeValType(importOp.getType()))
+      return importOp.emitOpError("unsupported imported global type: ")
+             << importOp.getType();
+    entries.writeByte(importOp.getIsMutable()
+                          ? static_cast<uint8_t>(wc::Mutability::Var)
+                          : static_cast<uint8_t>(wc::Mutability::Const));
+    ++importCount;
+  }
+
+  for (TableImportOp importOp : body.getOps<TableImportOp>()) {
+    entries.writeString(importOp.getModuleName());
+    entries.writeString(importOp.getImportName());
+    entries.writeByte(static_cast<uint8_t>(wc::ImportKind::Table));
+    entries.writeByte(static_cast<uint8_t>(wc::ValType::FuncRef));
+    entries.writeByte(static_cast<uint8_t>(wc::LimitKind::Min));
+    entries.writeULEB128(importOp.getMinSize());
+    ++importCount;
+  }
+
+  if (importCount == 0)
     return success();
 
   BinaryWriter section;
-  section.writeULEB128(totalImports);
-
-  // Emit memory imports first (matching LLVM object file convention).
-  for (auto memOp : memoryOps) {
-    (void)memOp;
-    section.writeString("env");
-    section.writeString("__linear_memory");
-    section.writeByte(static_cast<uint8_t>(wc::ImportKind::Memory));
-    section.writeByte(static_cast<uint8_t>(wc::LimitKind::Min));
-    section.writeULEB128(0); // min pages = 0 (linker decides)
-  }
-
-  // Emit function imports.
-  for (auto importOp : funcImports) {
-    section.writeString(importOp.getModuleName());
-    section.writeString(importOp.getImportName());
-    section.writeByte(static_cast<uint8_t>(wc::ImportKind::Func));
-
-    IndexSpace::FuncSig sig;
-    FunctionType funcType = importOp.getFuncType();
-    for (Type t : funcType.getInputs())
-      sig.params.push_back(t);
-    for (Type t : funcType.getResults())
-      sig.results.push_back(t);
-    auto typeIdx = indexSpace.tryGetTypeIndex(sig);
-    if (!typeIdx) {
-      importOp.emitOpError("import signature was not indexed in type section");
-      return failure();
-    }
-    section.writeULEB128(*typeIdx);
-  }
-
+  section.writeULEB128(importCount);
+  section.append(entries);
   output.writeSection(wc::SectionId::Import, section);
   return success();
 }
@@ -183,6 +257,10 @@ static LogicalResult emitFunctionSection(BinaryWriter &output,
 static bool needsSyntheticTable(Operation *moduleOp, IndexSpace &indexSpace,
                                 bool relocatable) {
   if (!relocatable)
+    return false;
+
+  Block &body = moduleOp->getRegion(0).front();
+  if (!body.getOps<TableImportOp>().empty())
     return false;
 
   if (!indexSpace.getRefFuncDeclarationIndices().empty())
@@ -381,17 +459,13 @@ static LogicalResult emitExportSection(BinaryWriter &output,
 }
 
 /// Emit the data count section (section 12).
-static void emitDataCountSection(BinaryWriter &output, Operation *moduleOp) {
-  uint32_t count = 0;
-  for (Operation &op : moduleOp->getRegion(0).front()) {
-    if (isa<DataOp>(op))
-      count++;
-  }
-  if (count == 0)
+static void emitDataCountSection(BinaryWriter &output,
+                                 ArrayRef<DataSegment> segments) {
+  if (segments.empty())
     return;
 
   BinaryWriter section;
-  section.writeULEB128(count);
+  section.writeULEB128(segments.size());
   output.writeSection(wc::SectionId::DataCount, section);
 }
 
@@ -437,36 +511,21 @@ static LogicalResult emitCodeSection(BinaryWriter &output,
       }
     }
 
-    // The sectionOffset for relocations is the current position in the section
-    // buffer where the function body bytes will land. This is after the
-    // func count prefix and all previous (size_prefix + body) entries.
-    uint32_t sectionOffset = section.size();
+    // Relocation offsets are section-payload relative, but the size prefix
+    // that precedes the body is only known once the body is emitted. Record
+    // them against the prefix position and shift this function's entries
+    // afterwards.
+    uint32_t sizePrefixOffset = section.size();
+    size_t firstRelocation = tracker ? tracker->getCodeRelocations().size() : 0;
 
-    // Emit function body opcodes
-    OpcodeEmitter emitter(funcBody, indexSpace, tracker, sectionOffset);
+    OpcodeEmitter emitter(funcBody, indexSpace, tracker, sizePrefixOffset);
     if (!emitter.emitFunctionBody(funcOp))
       return failure();
 
-    // Write function body with size prefix
     section.writeULEB128(funcBody.size());
-
-    // Now adjust relocation offsets: they were recorded relative to the
-    // start of section buffer at the time of funcBody emission, but the
-    // size prefix was written after. We need to account for the size prefix.
-    // The actual offset within the section = sectionOffset was computed
-    // before the size prefix. The size prefix bytes are now between
-    // sectionOffset and section.size(). So we add the delta.
-    if (tracker) {
-      uint32_t sizePrefixBytes = section.size() - sectionOffset;
-      auto &relocs = const_cast<SmallVector<RelocationEntry> &>(
-          tracker->getCodeRelocations());
-      for (auto &r : relocs) {
-        if (r.offset >= sectionOffset &&
-            r.offset < sectionOffset + funcBody.size()) {
-          r.offset += sizePrefixBytes;
-        }
-      }
-    }
+    if (tracker)
+      tracker->rebaseCodeRelocationsFrom(firstRelocation,
+                                         section.size() - sizePrefixOffset);
 
     section.append(funcBody);
   }
@@ -475,53 +534,80 @@ static LogicalResult emitCodeSection(BinaryWriter &output,
   return success();
 }
 
+static LogicalResult recordDataRelocations(DataObjectOp objectOp,
+                                           uint32_t payloadOffset,
+                                           IndexSpace &indexSpace,
+                                           RelocationTracker &tracker) {
+  if (!objectOp.hasRelocations())
+    return success();
+
+  for (Attribute relocation : objectOp.getRelocationList()) {
+    if (auto address = dyn_cast<AddressRelocAttr>(relocation)) {
+      StringRef target = address.getSymbol().getValue();
+      auto symIdx = indexSpace.tryGetSymbolIndex(target, wc::SymtabKind::Data);
+      if (!symIdx)
+        return objectOp.emitOpError("relocation refers to unknown data "
+                                    "symbol '")
+               << target << "'";
+      tracker.addDataRelocation(
+          static_cast<uint8_t>(wc::RelocType::R_WASM_MEMORY_ADDR_I32),
+          payloadOffset + address.getOffset(), *symIdx, address.getAddend());
+      continue;
+    }
+
+    auto function = cast<FunctionRelocAttr>(relocation);
+    StringRef target = function.getSymbol().getValue();
+    auto symIdx =
+        indexSpace.tryGetSymbolIndex(target, wc::SymtabKind::Function);
+    if (!symIdx)
+      return objectOp.emitOpError("relocation refers to unknown function "
+                                  "symbol '")
+             << target << "'";
+    tracker.addDataRelocation(
+        static_cast<uint8_t>(wc::RelocType::R_WASM_TABLE_INDEX_I32),
+        payloadOffset + function.getOffset(), *symIdx);
+  }
+  return success();
+}
+
 /// Emit the data section (section 11).
-/// When tracker is non-null, uses placeholder offsets with relocations.
+/// Relocations of data objects are recorded against the section payload.
 static LogicalResult emitDataSection(BinaryWriter &output,
                                      IndexSpace &indexSpace,
-                                     Operation *moduleOp,
+                                     ArrayRef<DataSegment> segments,
                                      RelocationTracker *tracker) {
-  SmallVector<DataOp> dataOps;
-  for (Operation &op : moduleOp->getRegion(0).front()) {
-    if (auto dataOp = dyn_cast<DataOp>(op))
-      dataOps.push_back(dataOp);
-  }
-
-  if (dataOps.empty())
+  if (segments.empty())
     return success();
 
   BinaryWriter section;
-  section.writeULEB128(dataOps.size());
+  section.writeULEB128(segments.size());
 
-  uint32_t segmentIndex = 0;
-  for (auto dataOp : dataOps) {
-    // Active data segment: flags=0, offset expr, data bytes
+  for (const DataSegment &segment : segments) {
     section.writeULEB128(0); // flags: active, memory 0
-    // Offset init expression: i32.const <offset>
     section.writeByte(wc::Opcode::I32Const);
-    if (tracker) {
-      // Record relocation for the data segment offset
-      std::string symName = (".data." + llvm::Twine(segmentIndex)).str();
-      auto symIdx = indexSpace.tryGetSymbolIndex(symName);
-      if (!symIdx) {
-        dataOp.emitOpError("missing relocation symbol for data segment ")
-            << "'" << symName << "'";
-        return failure();
-      }
-      tracker->addDataRelocation(
-          static_cast<uint8_t>(wc::RelocType::R_WASM_MEMORY_ADDR_SLEB),
-          section.offset(), *symIdx, dataOp.getOffset());
-      section.writeFixedSLEB128(0); // placeholder
-    } else {
-      section.writeSLEB128(dataOp.getOffset());
-    }
+    section.writeSLEB128(static_cast<int32_t>(segment.virtualAddress));
     section.writeByte(wc::Opcode::End);
-    // Data bytes
-    StringRef data = dataOp.getData();
-    section.writeULEB128(data.size());
-    section.writeBytes(reinterpret_cast<const uint8_t *>(data.data()),
-                       data.size());
-    segmentIndex++;
+    section.writeULEB128(segment.size);
+
+    if (auto dataOp = dyn_cast<DataOp>(segment.op)) {
+      StringRef data = dataOp.getData();
+      section.writeBytes(reinterpret_cast<const uint8_t *>(data.data()),
+                         data.size());
+      continue;
+    }
+
+    auto objectOp = cast<DataObjectOp>(segment.op);
+    if (!tracker)
+      return objectOp.emitOpError(
+          "is placed by the linker and requires relocatable emission");
+    if (failed(recordDataRelocations(objectOp, section.offset(), indexSpace,
+                                     *tracker)))
+      return failure();
+    if (std::optional<StringRef> data = objectOp.getData())
+      section.writeBytes(reinterpret_cast<const uint8_t *>(data->data()),
+                         data->size());
+    else
+      section.writeZeros(segment.size);
   }
 
   output.writeSection(wc::SectionId::Data, section);
@@ -532,82 +618,112 @@ static LogicalResult emitDataSection(BinaryWriter &output,
 // Linking and relocation sections (relocatable mode only)
 //===----------------------------------------------------------------------===//
 
+static void writeSubsection(BinaryWriter &section, wc::LinkingSubsection kind,
+                            const BinaryWriter &payload) {
+  section.writeByte(static_cast<uint8_t>(kind));
+  section.writeULEB128(payload.size());
+  section.append(payload);
+}
+
+/// Function, global and table symbols carry their name only when it cannot
+/// be taken from an import entry; data symbols carry their location only
+/// when they are defined.
+static void writeSymbol(BinaryWriter &out, const IndexSpace::SymbolInfo &sym) {
+  out.writeByte(static_cast<uint8_t>(sym.kind));
+  out.writeULEB128(sym.flags);
+
+  if (sym.kind == wc::SymtabKind::Data) {
+    out.writeString(sym.name);
+    if (sym.isUndefined())
+      return;
+    out.writeULEB128(sym.segment);
+    out.writeULEB128(sym.offset);
+    out.writeULEB128(sym.size);
+    return;
+  }
+
+  out.writeULEB128(sym.elementIndex);
+  if (!sym.isUndefined() || sym.hasExplicitName())
+    out.writeString(sym.name);
+}
+
+static void emitSymbolTable(BinaryWriter &section, IndexSpace &indexSpace,
+                            bool emitSyntheticTableSymbol) {
+  BinaryWriter subsection;
+  const auto &symbols = indexSpace.getSymbols();
+  subsection.writeULEB128(symbols.size() + (emitSyntheticTableSymbol ? 1 : 0));
+
+  for (const auto &sym : symbols)
+    writeSymbol(subsection, sym);
+
+  if (emitSyntheticTableSymbol) {
+    IndexSpace::SymbolInfo tableSymbol;
+    tableSymbol.kind = wc::SymtabKind::Table;
+    tableSymbol.name = "__wasmstack.table0";
+    writeSymbol(subsection, tableSymbol);
+  }
+
+  writeSubsection(section, wc::LinkingSubsection::WASM_SYMBOL_TABLE,
+                  subsection);
+}
+
+static void emitSegmentInfo(BinaryWriter &section,
+                            ArrayRef<DataSegment> segments) {
+  if (segments.empty())
+    return;
+
+  BinaryWriter subsection;
+  subsection.writeULEB128(segments.size());
+  for (const DataSegment &segment : segments) {
+    subsection.writeString(segment.name);
+    subsection.writeULEB128(segment.p2align);
+    subsection.writeULEB128(segment.flags);
+  }
+  writeSubsection(section, wc::LinkingSubsection::WASM_SEGMENT_INFO,
+                  subsection);
+}
+
+/// The linker runs init functions in ascending priority; entries of equal
+/// priority keep their module order.
+static void emitInitFuncs(BinaryWriter &section, IndexSpace &indexSpace,
+                          Operation *moduleOp) {
+  SmallVector<std::pair<uint32_t, uint32_t>> prioritizedSymbols;
+  for (FuncOp funcOp : moduleOp->getRegion(0).front().getOps<FuncOp>())
+    if (std::optional<uint32_t> priority = funcOp.getInitPriority())
+      prioritizedSymbols.push_back(
+          {*priority, indexSpace.getSymbolIndex(funcOp.getSymName())});
+  if (prioritizedSymbols.empty())
+    return;
+
+  llvm::stable_sort(prioritizedSymbols, llvm::less_first());
+
+  BinaryWriter subsection;
+  subsection.writeULEB128(prioritizedSymbols.size());
+  for (auto [priority, symbolIndex] : prioritizedSymbols) {
+    subsection.writeULEB128(priority);
+    subsection.writeULEB128(symbolIndex);
+  }
+  writeSubsection(section, wc::LinkingSubsection::WASM_INIT_FUNCS, subsection);
+}
+
 /// Emit the "linking" custom section.
 static void emitLinkingSection(BinaryWriter &output, IndexSpace &indexSpace,
                                Operation *moduleOp,
+                               ArrayRef<DataSegment> segments,
                                bool emitSyntheticTableSymbol) {
   BinaryWriter section;
-
-  // Linking metadata version
   section.writeULEB128(wc::wasmMetadataVersion);
-
-  // WASM_SYMBOL_TABLE subsection
-  {
-    BinaryWriter subsection;
-    const auto &symbols = indexSpace.getSymbols();
-    uint32_t symbolCount = symbols.size() + (emitSyntheticTableSymbol ? 1 : 0);
-    subsection.writeULEB128(symbolCount);
-
-    for (const auto &sym : symbols) {
-      subsection.writeByte(static_cast<uint8_t>(sym.kind));
-      subsection.writeULEB128(sym.flags);
-
-      if (sym.kind == wasm::SymtabKind::Function ||
-          sym.kind == wasm::SymtabKind::Global ||
-          sym.kind == wasm::SymtabKind::Tag ||
-          sym.kind == wasm::SymtabKind::Table) {
-        subsection.writeULEB128(sym.elementIndex);
-        // Write name if the symbol has WASM_SYMBOL_EXPLICIT_NAME flag
-        // or if it's a defined symbol (always write names for our symbols)
-        subsection.writeString(sym.name);
-      } else if (sym.kind == wasm::SymtabKind::Data) {
-        subsection.writeString(sym.name);
-        // Data symbols also carry segment info
-        subsection.writeULEB128(sym.segment);
-        subsection.writeULEB128(sym.offset);
-        subsection.writeULEB128(sym.size);
-      }
-    }
-
-    if (emitSyntheticTableSymbol) {
-      subsection.writeByte(static_cast<uint8_t>(wasm::SymtabKind::Table));
-      subsection.writeULEB128(0); // defined, default visibility/binding flags
-      subsection.writeULEB128(0); // table index 0
-      subsection.writeString("__wasmstack.table0");
-    }
-
-    section.writeByte(
-        static_cast<uint8_t>(wc::LinkingSubsection::WASM_SYMBOL_TABLE));
-    section.writeULEB128(subsection.size());
-    section.append(subsection);
-  }
-
-  // WASM_SEGMENT_INFO subsection (data segment names and properties)
-  {
-    SmallVector<DataOp> dataOps;
-    for (Operation &op : moduleOp->getRegion(0).front()) {
-      if (auto dataOp = dyn_cast<DataOp>(op))
-        dataOps.push_back(dataOp);
-    }
-
-    if (!dataOps.empty()) {
-      BinaryWriter subsection;
-      subsection.writeULEB128(dataOps.size());
-      for (uint32_t i = 0; i < dataOps.size(); ++i) {
-        std::string segName = (".data." + llvm::Twine(i)).str();
-        subsection.writeString(segName);
-        subsection.writeULEB128(0); // alignment (p2align = 0 -> byte aligned)
-        subsection.writeULEB128(0); // flags
-      }
-
-      section.writeByte(
-          static_cast<uint8_t>(wc::LinkingSubsection::WASM_SEGMENT_INFO));
-      section.writeULEB128(subsection.size());
-      section.append(subsection);
-    }
-  }
-
+  emitSymbolTable(section, indexSpace, emitSyntheticTableSymbol);
+  emitSegmentInfo(section, segments);
+  emitInitFuncs(section, indexSpace, moduleOp);
   output.writeCustomSection("linking", section);
+}
+
+static bool isSortedByOffset(ArrayRef<RelocationEntry> relocs) {
+  return llvm::is_sorted(
+      relocs, [](const RelocationEntry &a, const RelocationEntry &b) {
+        return a.offset < b.offset;
+      });
 }
 
 /// Emit a "reloc.*" custom section for a set of relocations.
@@ -767,8 +883,11 @@ LogicalResult mlir::wasmstack::emitWasmBinary(Operation *op,
   emitElementSection(writer, indexSpace);
   noteSectionEmission(beforeSize);
 
+  SmallVector<DataSegment> dataSegments =
+      collectDataSegments(wasmModule.getOperation());
+
   beforeSize = writer.size();
-  emitDataCountSection(writer, wasmModule.getOperation());
+  emitDataCountSection(writer, dataSegments);
   noteSectionEmission(beforeSize);
 
   beforeSize = writer.size();
@@ -778,16 +897,21 @@ LogicalResult mlir::wasmstack::emitWasmBinary(Operation *op,
   noteSectionEmission(beforeSize, &codeSectionIndex);
 
   beforeSize = writer.size();
-  if (failed(emitDataSection(writer, indexSpace, wasmModule.getOperation(),
-                             trackerPtr)))
+  if (failed(emitDataSection(writer, indexSpace, dataSegments, trackerPtr)))
     return failure();
   noteSectionEmission(beforeSize, &dataSectionIndex);
 
   // Emit linking and relocation sections in relocatable mode
   if (relocatable) {
     beforeSize = writer.size();
+    if (!isSortedByOffset(tracker.getCodeRelocations()) ||
+        !isSortedByOffset(tracker.getDataRelocations())) {
+      wasmModule.emitError("internal error: relocations are not in offset "
+                           "order");
+      return failure();
+    }
     emitLinkingSection(writer, indexSpace, wasmModule.getOperation(),
-                       emitSyntheticTable);
+                       dataSegments, emitSyntheticTable);
     noteSectionEmission(beforeSize);
 
     if (!tracker.getCodeRelocations().empty()) {

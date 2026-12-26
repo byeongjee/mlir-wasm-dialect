@@ -74,8 +74,18 @@ public:
     buffer.push_back(((uval >> 7) & 0x7F) | 0x80);
     buffer.push_back(((uval >> 14) & 0x7F) | 0x80);
     buffer.push_back(((uval >> 21) & 0x7F) | 0x80);
-    buffer.push_back((uval >> 28) & 0x0F);
+    uint8_t signExtendedTopBits = static_cast<uint8_t>(value >> 28) & 0x7F;
+    buffer.push_back(signExtendedTopBits);
   }
+
+  /// Write a 32-bit little-endian word.
+  void writeU32LE(uint32_t value) {
+    for (int i = 0; i < 4; ++i)
+      buffer.push_back((value >> (i * 8)) & 0xFF);
+  }
+
+  /// Append `count` zero bytes.
+  void writeZeros(size_t count) { buffer.append(count, 0); }
 
   /// Write IEEE 754 f32 in little-endian.
   void writeF32(float value) {

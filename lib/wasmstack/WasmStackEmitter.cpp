@@ -13,7 +13,9 @@
 
 #include "wasmstack/WasmStackEmitter.h"
 #include "WAMI/WAMIOps.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
 #include "wasmstack/WasmConstUtils.h"
 #include "llvm/ADT/Twine.h"
 
@@ -40,7 +42,7 @@ static bool isNoOpCastPair(Type srcType, Type dstType) {
   return false;
 }
 
-static Type toWasmStackType(Type type) {
+Type WasmStackEmitter::toWasmStackType(Type type) {
   if (auto cont = dyn_cast<wami::ContType>(type)) {
     if (cont.getNullable())
       return ContRefType::get(type.getContext(), cont.getTypeName());
@@ -51,8 +53,47 @@ static Type toWasmStackType(Type type) {
   return type;
 }
 
-static Type toWasmStackType(Value value) {
+Type WasmStackEmitter::toWasmStackType(Value value) {
   return toWasmStackType(value.getType());
+}
+
+std::optional<FunctionLinkage> FunctionLinkage::get(Operation *funcOp) {
+  FunctionLinkage linkage;
+
+  if (auto visibility = funcOp->getAttrOfType<StringAttr>("sym_visibility"))
+    linkage.isLocal = visibility.getValue() == "private";
+
+  if (Attribute binding = funcOp->getAttr("wasm.binding")) {
+    auto bindingName = dyn_cast<StringAttr>(binding);
+    StringRef name = bindingName ? bindingName.getValue() : StringRef();
+    if (name != "weak" && name != "local") {
+      funcOp->emitError("wasm.binding must be \"weak\" or \"local\", but got ")
+          << binding;
+      return std::nullopt;
+    }
+    linkage.isWeak = name == "weak";
+    linkage.isLocal |= name == "local";
+  }
+
+  if (Attribute priority = funcOp->getAttr("wasm.init_priority")) {
+    auto priorityValue = dyn_cast<IntegerAttr>(priority);
+    if (!priorityValue || priorityValue.getValue().isNegative() ||
+        !priorityValue.getValue().isIntN(31)) {
+      funcOp->emitError("wasm.init_priority must be a non-negative 32-bit "
+                        "integer, but got ")
+          << priority;
+      return std::nullopt;
+    }
+    linkage.initPriority =
+        IntegerAttr::get(IntegerType::get(funcOp->getContext(), 32),
+                         priorityValue.getValue().getZExtValue());
+  }
+
+  if (linkage.isLocal && linkage.isWeak) {
+    funcOp->emitError("a private function cannot have weak binding");
+    return std::nullopt;
+  }
+  return linkage;
 }
 
 //===----------------------------------------------------------------------===//
@@ -138,9 +179,15 @@ FuncOp WasmStackEmitter::emitFunction(wasmssa::FuncOp srcFunc) {
   if (srcFunc.getExported())
     exportName = builder.getStringAttr(srcFunc.getSymName());
 
-  // Create WasmStack function
+  std::optional<FunctionLinkage> linkage = FunctionLinkage::get(srcFunc);
+  if (!linkage) {
+    failed = true;
+    return nullptr;
+  }
+
   auto dstFunc =
-      FuncOp::create(builder, loc, srcFunc.getName(), funcType, exportName);
+      FuncOp::create(builder, loc, srcFunc.getName(), funcType, exportName,
+                     linkage->isLocal, linkage->isWeak, linkage->initPriority);
 
   // Create entry block
   Block *entryBlock = new Block();
@@ -413,12 +460,15 @@ void WasmStackEmitter::emitOperation(Operation *op) {
     emitUnaryOp<FFloorOp>(floorOp, floorOp.getSrc(), floorOp.getResult());
   } else if (auto truncOp = dyn_cast<wasmssa::TruncOp>(op)) {
     emitUnaryOp<FTruncOp>(truncOp, truncOp.getSrc(), truncOp.getResult());
+  } else if (auto nearestOp = dyn_cast<wasmssa::NearestOp>(op)) {
+    emitUnaryOp<FNearestOp>(nearestOp, nearestOp.getSrc(),
+                            nearestOp.getResult());
   }
   // Type conversion operations
   else if (auto convertSOp = dyn_cast<wasmssa::ConvertSOp>(op)) {
-    emitConvertOp(convertSOp, /*isSigned=*/true);
+    emitConversion(convertSOp, ConversionKind::ConvertS);
   } else if (auto convertUOp = dyn_cast<wasmssa::ConvertUOp>(op)) {
-    emitConvertOp(convertUOp, /*isSigned=*/false);
+    emitConversion(convertUOp, ConversionKind::ConvertU);
   } else if (auto promoteOp = dyn_cast<wasmssa::PromoteOp>(op)) {
     emitPromoteOp(promoteOp);
   } else if (auto demoteOp = dyn_cast<wasmssa::DemoteOp>(op)) {
@@ -429,6 +479,18 @@ void WasmStackEmitter::emitOperation(Operation *op) {
     emitExtendI32Op(extendUI32Op, /*isSigned=*/false);
   } else if (auto wrapOp = dyn_cast<wasmssa::WrapOp>(op)) {
     emitWrapOp(wrapOp);
+  } else if (auto truncSIOp = dyn_cast<wasmssa::TruncSIOp>(op)) {
+    emitConversion(truncSIOp, ConversionKind::TruncS);
+  } else if (auto truncUIOp = dyn_cast<wasmssa::TruncUIOp>(op)) {
+    emitConversion(truncUIOp, ConversionKind::TruncU);
+  } else if (auto truncSatSIOp = dyn_cast<wasmssa::TruncSatSIOp>(op)) {
+    emitConversion(truncSatSIOp, ConversionKind::TruncSatS);
+  } else if (auto truncSatUIOp = dyn_cast<wasmssa::TruncSatUIOp>(op)) {
+    emitConversion(truncSatUIOp, ConversionKind::TruncSatU);
+  } else if (auto reinterpretOp = dyn_cast<wasmssa::ReinterpretOp>(op)) {
+    emitConversion(reinterpretOp, ConversionKind::Reinterpret);
+  } else if (auto extendLowBitsOp = dyn_cast<wasmssa::ExtendLowBitsSOp>(op)) {
+    emitExtendLowBits(extendLowBitsOp);
   }
   // Source dialect local operations
   else if (auto localDeclOp = dyn_cast<wasmssa::LocalOp>(op)) {
@@ -447,12 +509,28 @@ void WasmStackEmitter::emitOperation(Operation *op) {
     emitLoad(loadOp);
   } else if (auto storeOp = dyn_cast<wami::StoreOp>(op)) {
     emitStore(storeOp);
+  } else if (auto copyOp = dyn_cast<wami::MemoryCopyOp>(op)) {
+    emitMemoryCopy(copyOp);
+  } else if (auto fillOp = dyn_cast<wami::MemoryFillOp>(op)) {
+    emitMemoryFill(fillOp);
+  } else if (auto symbolAddressOp = dyn_cast<wami::SymbolAddressOp>(op)) {
+    emitSymbolAddress(symbolAddressOp);
+  } else if (auto funcAddressOp = dyn_cast<wami::FuncAddressOp>(op)) {
+    emitFuncAddress(funcAddressOp);
+  } else if (auto stackSaveOp = dyn_cast<wami::StackSaveOp>(op)) {
+    emitStackSave(stackSaveOp);
+  } else if (auto stackRestoreOp = dyn_cast<wami::StackRestoreOp>(op)) {
+    emitStackRestore(stackRestoreOp);
+  } else if (auto callIndirectOp = dyn_cast<wami::CallIndirectOp>(op)) {
+    emitCallIndirect(callIndirectOp);
+  } else if (isa<wami::TrapOp>(op)) {
+    UnreachableOp::create(builder, loc);
   }
   // WAMI type conversion operations
   else if (auto truncSOp = dyn_cast<wami::TruncSOp>(op)) {
-    emitTruncOp(truncSOp, /*isSigned=*/true);
+    emitConversion(truncSOp, ConversionKind::TruncSatS);
   } else if (auto truncUOp = dyn_cast<wami::TruncUOp>(op)) {
-    emitTruncOp(truncUOp, /*isSigned=*/false);
+    emitConversion(truncUOp, ConversionKind::TruncSatU);
   }
   // WAMI stack-switching operations
   else if (auto refFuncOp = dyn_cast<wami::RefFuncOp>(op)) {
@@ -471,25 +549,12 @@ void WasmStackEmitter::emitOperation(Operation *op) {
     emitResumeThrow(resumeThrowOp);
   } else if (auto barrierOp = dyn_cast<wami::BarrierOp>(op)) {
     emitBarrier(barrierOp);
-  }
-  // WAMI select operation
-  else if (auto selectOp = dyn_cast<wami::SelectOp>(op)) {
-    // WebAssembly select stack order: [true_val, false_val, condition]
-    // with condition on top.
-    // Pops: condition (i32), false_val, true_val
-    // Pushes: condition ? true_val : false_val
-    emitOperandIfNeeded(selectOp.getTrueValue());
-    if (failed)
-      return;
-    emitOperandIfNeeded(selectOp.getFalseValue());
-    if (failed)
-      return;
-    emitOperandIfNeeded(selectOp.getCondition());
-    if (failed)
-      return;
-    SelectOp::create(builder, loc,
-                     TypeAttr::get(toWasmStackType(selectOp.getType())));
-    materializeResult(loc, selectOp.getResult());
+  } else if (auto selectOp = dyn_cast<wami::SelectOp>(op)) {
+    emitSelect(selectOp.getTrueValue(), selectOp.getFalseValue(),
+               selectOp.getCondition(), selectOp.getResult());
+  } else if (auto selectOp = dyn_cast<wasmssa::SelectOp>(op)) {
+    emitSelect(selectOp.getTrueValue(), selectOp.getFalseValue(),
+               selectOp.getCondition(), selectOp.getResult());
   }
   // Global variable operations
   else if (auto globalGetOp = dyn_cast<wasmssa::GlobalGetOp>(op)) {
@@ -562,6 +627,19 @@ void WasmStackEmitter::emitOperation(Operation *op) {
   } else {
     fail(op, "unhandled operation in stackification emitter");
   }
+}
+
+void WasmStackEmitter::emitSelect(Value trueValue, Value falseValue,
+                                  Value condition, Value result) {
+  Location loc = result.getLoc();
+  // WebAssembly select pops the condition first, so it is pushed last.
+  for (Value operand : {trueValue, falseValue, condition}) {
+    emitOperandIfNeeded(operand);
+    if (failed)
+      return;
+  }
+  SelectOp::create(builder, loc, TypeAttr::get(toWasmStackType(result)));
+  materializeResult(loc, result);
 }
 
 void WasmStackEmitter::emitConst(wasmssa::ConstOp constOp) {
@@ -1029,6 +1107,11 @@ Block *WasmStackEmitter::emitTerminatorAndGetNext(Operation *terminator,
     return nullptr; // Stop processing - function ends
   }
 
+  if (isa<ub::UnreachableOp>(terminator)) {
+    UnreachableOp::create(builder, loc);
+    return nullptr;
+  }
+
   fail(terminator, "unhandled terminator in stackification emitter");
   return nullptr;
 }
@@ -1089,148 +1172,6 @@ void WasmStackEmitter::emitUnaryOp(Operation *srcOp, Value input,
   materializeResult(loc, result);
 }
 
-void WasmStackEmitter::emitConvertOp(Operation *srcOp, bool isSigned) {
-  Location loc = srcOp->getLoc();
-  Value input = srcOp->getOperand(0);
-  Value result = srcOp->getResult(0);
-  Type inputType = input.getType();
-  Type resultType = result.getType();
-
-  emitOperandIfNeeded(input);
-  if (failed)
-    return;
-
-  // Emit the appropriate convert instruction based on types
-  if (resultType.isF32()) {
-    if (inputType.isInteger(32)) {
-      if (isSigned)
-        F32ConvertI32SOp::create(builder, loc, inputType, resultType);
-      else
-        F32ConvertI32UOp::create(builder, loc, inputType, resultType);
-    } else if (inputType.isInteger(64)) {
-      if (isSigned)
-        F32ConvertI64SOp::create(builder, loc, inputType, resultType);
-      else
-        F32ConvertI64UOp::create(builder, loc, inputType, resultType);
-    }
-  } else if (resultType.isF64()) {
-    if (inputType.isInteger(32)) {
-      if (isSigned)
-        F64ConvertI32SOp::create(builder, loc, inputType, resultType);
-      else
-        F64ConvertI32UOp::create(builder, loc, inputType, resultType);
-    } else if (inputType.isInteger(64)) {
-      if (isSigned)
-        F64ConvertI64SOp::create(builder, loc, inputType, resultType);
-      else
-        F64ConvertI64UOp::create(builder, loc, inputType, resultType);
-    }
-  }
-  materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitPromoteOp(wasmssa::PromoteOp promoteOp) {
-  Location loc = promoteOp.getLoc();
-  Value input = promoteOp.getInput();
-  Value result = promoteOp.getResult();
-  Type inputType = input.getType();
-  Type resultType = result.getType();
-
-  emitOperandIfNeeded(input);
-  if (failed)
-    return;
-  F64PromoteF32Op::create(builder, loc, inputType, resultType);
-  materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitDemoteOp(wasmssa::DemoteOp demoteOp) {
-  Location loc = demoteOp.getLoc();
-  Value input = demoteOp.getInput();
-  Value result = demoteOp.getResult();
-  Type inputType = input.getType();
-  Type resultType = result.getType();
-
-  emitOperandIfNeeded(input);
-  if (failed)
-    return;
-  F32DemoteF64Op::create(builder, loc, inputType, resultType);
-  materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitExtendI32Op(Operation *srcOp, bool isSigned) {
-  Location loc = srcOp->getLoc();
-  Value input = srcOp->getOperand(0);
-  Value result = srcOp->getResult(0);
-  Type inputType = input.getType();
-  Type resultType = result.getType();
-
-  emitOperandIfNeeded(input);
-  if (failed)
-    return;
-
-  if (isSigned)
-    I64ExtendI32SOp::create(builder, loc, inputType, resultType);
-  else
-    I64ExtendI32UOp::create(builder, loc, inputType, resultType);
-  materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitWrapOp(wasmssa::WrapOp wrapOp) {
-  Location loc = wrapOp.getLoc();
-  Value input = wrapOp.getInput();
-  Value result = wrapOp.getResult();
-  Type inputType = input.getType();
-  Type resultType = result.getType();
-
-  emitOperandIfNeeded(input);
-  if (failed)
-    return;
-  I32WrapI64Op::create(builder, loc, inputType, resultType);
-  materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitTruncOp(Operation *srcOp, bool isSigned) {
-  Location loc = srcOp->getLoc();
-  Value input = srcOp->getOperand(0);
-  Value result = srcOp->getResult(0);
-  Type inputType = input.getType();
-  Type resultType = result.getType();
-
-  emitOperandIfNeeded(input);
-  if (failed)
-    return;
-
-  // Emit saturating (non-trapping) truncation instructions.
-  // arith.fptosi/fptoui have undefined behavior for out-of-range values,
-  // so saturating is a valid and safer lowering than trapping.
-  if (resultType.isInteger(32)) {
-    if (inputType.isF32()) {
-      if (isSigned)
-        I32TruncSatF32SOp::create(builder, loc, inputType, resultType);
-      else
-        I32TruncSatF32UOp::create(builder, loc, inputType, resultType);
-    } else if (inputType.isF64()) {
-      if (isSigned)
-        I32TruncSatF64SOp::create(builder, loc, inputType, resultType);
-      else
-        I32TruncSatF64UOp::create(builder, loc, inputType, resultType);
-    }
-  } else if (resultType.isInteger(64)) {
-    if (inputType.isF32()) {
-      if (isSigned)
-        I64TruncSatF32SOp::create(builder, loc, inputType, resultType);
-      else
-        I64TruncSatF32UOp::create(builder, loc, inputType, resultType);
-    } else if (inputType.isF64()) {
-      if (isSigned)
-        I64TruncSatF64SOp::create(builder, loc, inputType, resultType);
-      else
-        I64TruncSatF64UOp::create(builder, loc, inputType, resultType);
-    }
-  }
-  materializeResult(loc, result);
-}
-
 void WasmStackEmitter::emitSourceLocalGet(wasmssa::LocalGetOp localGetOp) {
   Location loc = localGetOp.getLoc();
   Value localRef = localGetOp.getLocalVar();
@@ -1287,352 +1228,6 @@ void WasmStackEmitter::emitSourceLocalTee(wasmssa::LocalTeeOp localTeeOp) {
     return;
   }
   materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitLoad(wami::LoadOp loadOp) {
-  Location loc = loadOp.getLoc();
-  Value addr = loadOp.getAddress();
-  Value result = loadOp.getResult();
-  Type resultType = result.getType();
-
-  if (loadOp.getMemBits()) {
-    fail(loadOp, "narrow wami.load is not supported by the stackification "
-                 "emitter");
-    return;
-  }
-
-  emitOperandIfNeeded(addr);
-  if (failed)
-    return;
-
-  // Emit appropriate load instruction based on type
-  if (resultType.isInteger(32)) {
-    I32LoadOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                      builder.getI32IntegerAttr(4), TypeAttr::get(resultType));
-  } else if (resultType.isInteger(64)) {
-    I64LoadOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                      builder.getI32IntegerAttr(8), TypeAttr::get(resultType));
-  } else if (resultType.isF32()) {
-    F32LoadOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                      builder.getI32IntegerAttr(4), TypeAttr::get(resultType));
-  } else if (resultType.isF64()) {
-    F64LoadOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                      builder.getI32IntegerAttr(8), TypeAttr::get(resultType));
-  } else {
-    fail(loadOp, "unsupported wami.load type in stackification emitter");
-    return;
-  }
-  materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitStore(wami::StoreOp storeOp) {
-  Location loc = storeOp.getLoc();
-  Value addr = storeOp.getAddress();
-  Value value = storeOp.getValue();
-  Type valueType = value.getType();
-
-  if (storeOp.getMemBits()) {
-    fail(storeOp, "narrow wami.store is not supported by the stackification "
-                  "emitter");
-    return;
-  }
-
-  emitOperandIfNeeded(addr);
-  if (failed)
-    return;
-  emitOperandIfNeeded(value);
-  if (failed)
-    return;
-
-  // Emit appropriate store instruction based on type
-  if (valueType.isInteger(32)) {
-    I32StoreOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                       builder.getI32IntegerAttr(4), TypeAttr::get(valueType));
-  } else if (valueType.isInteger(64)) {
-    I64StoreOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                       builder.getI32IntegerAttr(8), TypeAttr::get(valueType));
-  } else if (valueType.isF32()) {
-    F32StoreOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                       builder.getI32IntegerAttr(4), TypeAttr::get(valueType));
-  } else if (valueType.isF64()) {
-    F64StoreOp::create(builder, loc, builder.getI32IntegerAttr(0),
-                       builder.getI32IntegerAttr(8), TypeAttr::get(valueType));
-  } else {
-    fail(storeOp, "unsupported wami.store type in stackification emitter");
-  }
-}
-
-void WasmStackEmitter::emitRefFunc(wami::RefFuncOp refFuncOp) {
-  Location loc = refFuncOp.getLoc();
-  RefFuncOp::create(builder, loc, refFuncOp.getFuncAttr());
-  materializeResult(loc, refFuncOp.getResult());
-}
-
-void WasmStackEmitter::emitRefNull(wami::RefNullOp refNullOp) {
-  Location loc = refNullOp.getLoc();
-  RefNullOp::create(
-      builder, loc,
-      TypeAttr::get(toWasmStackType(refNullOp.getResult().getType())));
-  materializeResult(loc, refNullOp.getResult());
-}
-
-void WasmStackEmitter::emitContNew(wami::ContNewOp contNewOp) {
-  Location loc = contNewOp.getLoc();
-  emitOperandIfNeeded(contNewOp.getFunc());
-  if (failed)
-    return;
-
-  auto contType = contNewOp->getAttrOfType<FlatSymbolRefAttr>("cont_type");
-  if (!contType) {
-    fail(contNewOp, "missing cont_type attribute");
-    return;
-  }
-
-  ContNewOp::create(builder, loc, contType);
-  materializeResult(loc, contNewOp.getResult());
-}
-
-void WasmStackEmitter::emitContBind(wami::ContBindOp contBindOp) {
-  Location loc = contBindOp.getLoc();
-  ValueRange operands = contBindOp->getOperands();
-  if (operands.empty()) {
-    fail(contBindOp, "cont.bind requires a continuation operand");
-    return;
-  }
-
-  emitOperandIfNeeded(operands.front());
-  if (failed)
-    return;
-
-  ValueRange boundArgs = operands.drop_front();
-  for (Value v : boundArgs) {
-    emitOperandIfNeeded(v);
-    if (failed)
-      return;
-  }
-
-  auto srcType = contBindOp->getAttrOfType<FlatSymbolRefAttr>("src_cont_type");
-  auto dstType = contBindOp->getAttrOfType<FlatSymbolRefAttr>("dst_cont_type");
-  if (!srcType || !dstType) {
-    fail(contBindOp, "missing src_cont_type/dst_cont_type attributes");
-    return;
-  }
-
-  ContBindOp::create(builder, loc, srcType, dstType);
-  materializeResult(loc, contBindOp.getResult());
-}
-
-void WasmStackEmitter::emitSuspend(wami::SuspendOp suspendOp) {
-  Location loc = suspendOp.getLoc();
-  for (Value v : suspendOp->getOperands()) {
-    emitOperandIfNeeded(v);
-    if (failed)
-      return;
-  }
-
-  auto tag = suspendOp->getAttrOfType<FlatSymbolRefAttr>("tag");
-  if (!tag) {
-    fail(suspendOp, "missing tag attribute");
-    return;
-  }
-
-  SuspendOp::create(builder, loc, tag);
-  for (Value result : llvm::reverse(suspendOp->getResults()))
-    materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitResume(wami::ResumeOp resumeOp) {
-  Location loc = resumeOp.getLoc();
-  ValueRange operands = resumeOp->getOperands();
-  if (operands.empty()) {
-    fail(resumeOp, "expected continuation operand");
-    return;
-  }
-
-  // Emit from locals to enforce deterministic stack order even when producer
-  // values were materialized earlier in a different order.
-  for (Value v : operands.drop_front()) {
-    int idx = allocator.getLocalIndex(v);
-    if (idx < 0) {
-      fail(resumeOp, "resume arguments must be local-backed during emission");
-      return;
-    }
-    LocalGetOp::create(builder, v.getLoc(), static_cast<uint32_t>(idx),
-                       allocator.getLocalType(static_cast<unsigned>(idx)));
-  }
-
-  Value cont = operands.front();
-  int contIdx = allocator.getLocalIndex(cont);
-  if (contIdx < 0) {
-    fail(resumeOp, "resume continuation must be local-backed during emission");
-    return;
-  }
-  LocalGetOp::create(builder, cont.getLoc(), static_cast<uint32_t>(contIdx),
-                     allocator.getLocalType(static_cast<unsigned>(contIdx)));
-  if (failed)
-    return;
-
-  auto contType = resumeOp->getAttrOfType<FlatSymbolRefAttr>("cont_type");
-  auto handlerAttrs = resumeOp->getAttrOfType<ArrayAttr>("handlers");
-  if (!contType || !handlerAttrs) {
-    fail(resumeOp, "missing cont_type/handlers attributes");
-    return;
-  }
-
-  SmallVector<Attribute> handlers;
-  handlers.reserve(handlerAttrs.size());
-  for (Attribute attr : handlerAttrs) {
-    if (auto onLabel = dyn_cast<wami::OnLabelHandlerAttr>(attr)) {
-      int64_t level = onLabel.getLevel();
-      if (level < 0) {
-        fail(resumeOp, "on_label level must be non-negative");
-        return;
-      }
-
-      std::string label =
-          getLabelForExitLevel(static_cast<unsigned>(level), resumeOp);
-      if (failed)
-        return;
-
-      handlers.push_back(OnLabelHandlerAttr::get(
-          builder.getContext(), onLabel.getTag(),
-          FlatSymbolRefAttr::get(builder.getContext(), label)));
-      continue;
-    }
-
-    if (auto onSwitch = dyn_cast<wami::OnSwitchHandlerAttr>(attr)) {
-      handlers.push_back(
-          OnSwitchHandlerAttr::get(builder.getContext(), onSwitch.getTag()));
-      continue;
-    }
-
-    fail(resumeOp,
-         "handlers must contain #wami.on_label or #wami.on_switch attributes");
-    return;
-  }
-
-  ResumeOp::create(builder, loc, contType,
-                   ArrayAttr::get(builder.getContext(), handlers));
-  for (Value result : llvm::reverse(resumeOp->getResults()))
-    materializeResult(loc, result);
-}
-
-void WasmStackEmitter::emitResumeThrow(wami::ResumeThrowOp resumeThrowOp) {
-  Location loc = resumeThrowOp.getLoc();
-  ValueRange operands = resumeThrowOp->getOperands();
-  if (operands.empty()) {
-    fail(resumeThrowOp, "expected continuation operand");
-    return;
-  }
-
-  // Emit from locals to enforce deterministic stack order even when producer
-  // values were materialized earlier in a different order.
-  for (Value v : operands.drop_front()) {
-    int idx = allocator.getLocalIndex(v);
-    if (idx < 0) {
-      fail(resumeThrowOp,
-           "resume_throw arguments must be local-backed during emission");
-      return;
-    }
-    LocalGetOp::create(builder, v.getLoc(), static_cast<uint32_t>(idx),
-                       allocator.getLocalType(static_cast<unsigned>(idx)));
-  }
-
-  Value cont = operands.front();
-  int contIdx = allocator.getLocalIndex(cont);
-  if (contIdx < 0) {
-    fail(resumeThrowOp,
-         "resume_throw continuation must be local-backed during emission");
-    return;
-  }
-  LocalGetOp::create(builder, cont.getLoc(), static_cast<uint32_t>(contIdx),
-                     allocator.getLocalType(static_cast<unsigned>(contIdx)));
-  if (failed)
-    return;
-
-  auto contType = resumeThrowOp->getAttrOfType<FlatSymbolRefAttr>("cont_type");
-  auto handlerAttrs = resumeThrowOp->getAttrOfType<ArrayAttr>("handlers");
-  if (!contType || !handlerAttrs) {
-    fail(resumeThrowOp, "missing cont_type/handlers attributes");
-    return;
-  }
-
-  SmallVector<Attribute> handlers;
-  handlers.reserve(handlerAttrs.size());
-  for (Attribute attr : handlerAttrs) {
-    if (auto onLabel = dyn_cast<wami::OnLabelHandlerAttr>(attr)) {
-      int64_t level = onLabel.getLevel();
-      if (level < 0) {
-        fail(resumeThrowOp, "on_label level must be non-negative");
-        return;
-      }
-
-      std::string label =
-          getLabelForExitLevel(static_cast<unsigned>(level), resumeThrowOp);
-      if (failed)
-        return;
-
-      handlers.push_back(OnLabelHandlerAttr::get(
-          builder.getContext(), onLabel.getTag(),
-          FlatSymbolRefAttr::get(builder.getContext(), label)));
-      continue;
-    }
-
-    if (auto onSwitch = dyn_cast<wami::OnSwitchHandlerAttr>(attr)) {
-      handlers.push_back(
-          OnSwitchHandlerAttr::get(builder.getContext(), onSwitch.getTag()));
-      continue;
-    }
-
-    fail(resumeThrowOp,
-         "handlers must contain #wami.on_label or #wami.on_switch attributes");
-    return;
-  }
-
-  ResumeThrowOp::create(builder, loc, contType,
-                        ArrayAttr::get(builder.getContext(), handlers));
-}
-
-void WasmStackEmitter::emitBarrier(wami::BarrierOp barrierOp) {
-  Location loc = barrierOp.getLoc();
-  Region &body = barrierOp.getBody();
-  if (body.empty()) {
-    fail(barrierOp, "barrier body must contain one block");
-    return;
-  }
-
-  Block &entry = body.front();
-  for (Operation &op : entry.without_terminator()) {
-    emitOperationAndDropUnused(&op);
-    if (failed)
-      return;
-  }
-
-  auto yieldOp = dyn_cast<wami::BarrierYieldOp>(entry.getTerminator());
-  if (!yieldOp) {
-    fail(barrierOp, "barrier body must terminate with wami.barrier.yield");
-    return;
-  }
-
-  SmallVector<Type> inputTypes;
-  inputTypes.reserve(yieldOp.getValues().size());
-  for (Value v : yieldOp.getValues()) {
-    emitOperandIfNeeded(v);
-    if (failed)
-      return;
-    inputTypes.push_back(toWasmStackType(v));
-  }
-
-  SmallVector<Type> resultTypes;
-  resultTypes.reserve(barrierOp.getResultTypes().size());
-  for (Type t : barrierOp.getResultTypes())
-    resultTypes.push_back(toWasmStackType(t));
-
-  FunctionType barrierType =
-      FunctionType::get(builder.getContext(), inputTypes, resultTypes);
-  BarrierOp::create(builder, loc, TypeAttr::get(barrierType));
-  for (Value result : llvm::reverse(barrierOp->getResults()))
-    materializeResult(loc, result);
 }
 
 void WasmStackEmitter::emitGlobalGet(wasmssa::GlobalGetOp globalGetOp) {

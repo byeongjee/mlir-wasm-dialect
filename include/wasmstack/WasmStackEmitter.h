@@ -24,6 +24,28 @@
 
 namespace mlir::wasmstack {
 
+/// Symbols every C object resolves against the linker-provided runtime.
+namespace runtime {
+inline constexpr llvm::StringLiteral importModule = "env";
+inline constexpr llvm::StringLiteral stackPointerSymbol = "__stack_pointer";
+inline constexpr llvm::StringLiteral indirectFunctionTableSymbol =
+    "__indirect_function_table";
+} // namespace runtime
+
+/// How a function symbol binds at link time, read from the attributes the
+/// frontend leaves on a function: `sym_visibility = "private"` or
+/// `wasm.binding = "local"` (C `static`), `wasm.binding = "weak"` and
+/// `wasm.init_priority = N` (constructor).
+struct FunctionLinkage {
+  bool isLocal = false;
+  bool isWeak = false;
+  IntegerAttr initPriority;
+
+  /// Reports an error on `funcOp` and returns nullopt for malformed
+  /// attributes.
+  static std::optional<FunctionLinkage> get(Operation *funcOp);
+};
+
 /// Emits WasmStack operations from stackified WasmSSA/WAMI operations
 class WasmStackEmitter {
   OpBuilder &builder;
@@ -44,6 +66,16 @@ class WasmStackEmitter {
   SmallVector<std::pair<std::string, bool>> labelStack;
 
 public:
+  enum class ConversionKind {
+    ConvertS,
+    ConvertU,
+    TruncS,
+    TruncU,
+    TruncSatS,
+    TruncSatU,
+    Reinterpret,
+  };
+
   WasmStackEmitter(OpBuilder &builder, const LocalAllocator &allocator,
                    const DenseSet<Value> &needsTee)
       : builder(builder), allocator(allocator), needsTee(needsTee) {}
@@ -118,8 +150,20 @@ private:
   template <typename WasmStackOp>
   void emitUnaryOp(Operation *srcOp, Value input, Value result);
 
-  /// Emit a signed/unsigned int-to-float conversion operation
-  void emitConvertOp(Operation *srcOp, bool isSigned);
+  /// Map a source value type to the type the wasmstack dialect uses for it.
+  static Type toWasmStackType(Type type);
+  static Type toWasmStackType(Value value);
+
+  /// Emit a conversion whose instruction is selected by `kind` and the
+  /// operand and result types of `srcOp`.
+  void emitConversion(Operation *srcOp, ConversionKind kind);
+
+  /// Emit an in-place sign extension of the low bits of an integer.
+  void emitExtendLowBits(wasmssa::ExtendLowBitsSOp extendOp);
+
+  /// Emit a select of `trueValue` or `falseValue` on `condition`.
+  void emitSelect(Value trueValue, Value falseValue, Value condition,
+                  Value result);
 
   /// Emit a promote operation (f32 to f64)
   void emitPromoteOp(wasmssa::PromoteOp promoteOp);
@@ -132,9 +176,6 @@ private:
 
   /// Emit a wrap operation (i64 to i32)
   void emitWrapOp(wasmssa::WrapOp wrapOp);
-
-  /// Emit a WAMI trunc operation (float to int)
-  void emitTruncOp(Operation *srcOp, bool isSigned);
 
   /// Emit a WasmSSA local_get operation (from source dialect)
   void emitSourceLocalGet(wasmssa::LocalGetOp localGetOp);
@@ -150,6 +191,15 @@ private:
 
   /// Emit a wami.store operation
   void emitStore(wami::StoreOp storeOp);
+
+  /// Emit the linear-memory contract ops of the wami dialect.
+  void emitSymbolAddress(wami::SymbolAddressOp addressOp);
+  void emitFuncAddress(wami::FuncAddressOp addressOp);
+  void emitStackSave(wami::StackSaveOp saveOp);
+  void emitStackRestore(wami::StackRestoreOp restoreOp);
+  void emitCallIndirect(wami::CallIndirectOp callOp);
+  void emitMemoryCopy(wami::MemoryCopyOp copyOp);
+  void emitMemoryFill(wami::MemoryFillOp fillOp);
 
   /// Emit WAMI stack-switching operations.
   void emitRefFunc(wami::RefFuncOp refFuncOp);

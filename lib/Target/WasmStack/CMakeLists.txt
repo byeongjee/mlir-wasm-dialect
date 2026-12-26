@@ -1,6 +1,7 @@
 add_mlir_library(
   MLIRWasmStackBinaryEmitter
   IndexSpace.cpp
+  LinkingOpcodeEmitter.cpp
   OpcodeEmitter.cpp
   WasmBinaryEmitter.cpp
   ADDITIONAL_HEADER_DIRS

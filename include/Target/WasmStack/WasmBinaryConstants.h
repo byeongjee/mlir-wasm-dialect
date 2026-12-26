@@ -299,6 +299,13 @@ enum : uint8_t {
   F32ReinterpretI32 = 0xBE,
   F64ReinterpretI64 = 0xBF,
 
+  // Sign-extension operators
+  I32Extend8S = 0xC0,
+  I32Extend16S = 0xC1,
+  I64Extend8S = 0xC2,
+  I64Extend16S = 0xC3,
+  I64Extend32S = 0xC4,
+
   // Reference types
   RefNull = 0xD0,
   RefFunc = 0xD2,
@@ -313,6 +320,10 @@ enum : uint8_t {
   I64TruncSatF32U = 0x05,
   I64TruncSatF64S = 0x06,
   I64TruncSatF64U = 0x07,
+
+  // Bulk memory (0xFC prefix)
+  MemoryCopy = 0x0A,
+  MemoryFill = 0x0B,
 
   // Stack switching / typed continuations
   ContNew = 0xE0,
@@ -329,6 +340,8 @@ enum : uint8_t {
 enum class RelocType : uint8_t {
   R_WASM_FUNCTION_INDEX_LEB = 0,
   R_WASM_TABLE_INDEX_SLEB = 1,
+  R_WASM_TABLE_INDEX_I32 = 2,
+  R_WASM_MEMORY_ADDR_LEB = 3,
   R_WASM_MEMORY_ADDR_SLEB = 4,
   R_WASM_MEMORY_ADDR_I32 = 5,
   R_WASM_TYPE_INDEX_LEB = 6,
@@ -348,10 +361,17 @@ enum class SymtabKind : uint8_t {
 // Symbol flags
 enum : uint32_t {
   WASM_SYMBOL_UNDEFINED = 0x10,
+  WASM_SYMBOL_BINDING_WEAK = 0x01,
   WASM_SYMBOL_BINDING_LOCAL = 0x02,
   WASM_SYMBOL_VISIBILITY_HIDDEN = 0x04,
   WASM_SYMBOL_EXPORTED = 0x20,
   WASM_SYMBOL_EXPLICIT_NAME = 0x40,
+  WASM_SYMBOL_NO_STRIP = 0x80,
+};
+
+// Data segment flags (in linking section WASM_SEGMENT_INFO subsection)
+enum : uint32_t {
+  WASM_SEGMENT_FLAG_RETAIN = 0x04,
 };
 
 // Linking subsection types

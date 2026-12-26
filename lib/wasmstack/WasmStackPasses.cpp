@@ -64,8 +64,15 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
 
   // Resume/resume_throw need deterministic operand rematerialization order
   // during stackification (args..., cont). Force all operands local-backed so
-  // the emitter can materialize them explicitly via local.get.
+  // the emitter can materialize them explicitly via local.get. An indirect
+  // call has the same shape: its callee is the first SSA operand but the last
+  // value WebAssembly pops.
   funcOp.walk([&](Operation *op) {
+    if (auto callIndirectOp = dyn_cast<wami::CallIndirectOp>(op)) {
+      for (Value operand : callIndirectOp->getOperands())
+        plan.requireLocal(operand);
+      return;
+    }
     if (auto resumeOp = dyn_cast<wami::ResumeOp>(op)) {
       for (Value operand : resumeOp->getOperands())
         plan.requireLocal(operand);
@@ -229,6 +236,113 @@ static FailureOr<StringAttr> getDataBytesAttr(wami::DataOp dataOp,
   return builder.getStringAttr(StringRef(rawData.data(), rawData.size()));
 }
 
+/// What a module needs from the linker-provided runtime besides the functions
+/// it calls.
+struct RuntimeRequirements {
+  bool linearMemory = false;
+  bool stackPointer = false;
+  bool indirectFunctionTable = false;
+
+  void noteOperation(Operation *op) {
+    if (isa<wami::LoadOp, wami::StoreOp, wami::MemoryCopyOp,
+            wami::MemoryFillOp>(op))
+      linearMemory = true;
+    if (isa<wami::StackSaveOp, wami::StackRestoreOp>(op))
+      stackPointer = true;
+    if (isa<wami::CallIndirectOp, wami::FuncAddressOp>(op))
+      indirectFunctionTable = true;
+  }
+
+  void noteGlobal(wami::GlobalOp globalOp) {
+    linearMemory = true;
+    for (wami::RelocationAttr relocation : globalOp.getRelocationList())
+      if (relocation.getKind() == wami::RelocationKind::Function)
+        indirectFunctionTable = true;
+  }
+};
+
+static LogicalResult rejectUserDefinition(mlir::ModuleOp module,
+                                          StringRef reservedSymbol) {
+  Operation *definition = SymbolTable::lookupSymbolIn(
+      module, StringAttr::get(module.getContext(), reservedSymbol));
+  if (!definition)
+    return success();
+  return definition->emitError("symbol '")
+         << reservedSymbol << "' is reserved for the linker runtime";
+}
+
+static LogicalResult declareRuntimeImports(const RuntimeRequirements &needs,
+                                           mlir::ModuleOp module,
+                                           OpBuilder &builder) {
+  Location loc = module.getLoc();
+  if (needs.stackPointer) {
+    if (failed(rejectUserDefinition(module, runtime::stackPointerSymbol)))
+      return failure();
+    wasmstack::GlobalImportOp::create(
+        builder, loc, runtime::stackPointerSymbol, runtime::importModule,
+        runtime::stackPointerSymbol, builder.getI32Type(),
+        /*is_mutable=*/true);
+  }
+  if (needs.indirectFunctionTable) {
+    if (failed(
+            rejectUserDefinition(module, runtime::indirectFunctionTableSymbol)))
+      return failure();
+    wasmstack::TableImportOp::create(
+        builder, loc, runtime::indirectFunctionTableSymbol,
+        runtime::importModule, runtime::indirectFunctionTableSymbol,
+        /*min_size=*/0);
+  }
+  return success();
+}
+
+static ArrayAttr lowerRelocations(wami::GlobalOp globalOp, OpBuilder &builder) {
+  SmallVector<Attribute> relocations;
+  for (wami::RelocationAttr relocation : globalOp.getRelocationList()) {
+    auto offset = static_cast<uint32_t>(relocation.getOffset());
+    if (relocation.getKind() == wami::RelocationKind::Function)
+      relocations.push_back(FunctionRelocAttr::get(builder.getContext(), offset,
+                                                   relocation.getSymbol()));
+    else
+      relocations.push_back(AddressRelocAttr::get(
+          builder.getContext(), offset, relocation.getSymbol(),
+          static_cast<int32_t>(relocation.getAddend())));
+  }
+  return relocations.empty() ? ArrayAttr() : builder.getArrayAttr(relocations);
+}
+
+static void lowerGlobal(wami::GlobalOp globalOp, OpBuilder &builder) {
+  Location loc = globalOp.getLoc();
+  if (globalOp.isDeclaration()) {
+    wasmstack::DataImportOp::create(builder, loc, globalOp.getSymName(),
+                                    globalOp.getWeak());
+    return;
+  }
+
+  bool isLocal = globalOp.getVisibility() == SymbolTable::Visibility::Private;
+  wasmstack::DataObjectOp::create(
+      builder, loc, globalOp.getSymName(), isLocal, globalOp.getWeak(),
+      globalOp.getConstant(), globalOp.getRetain(), *globalOp.getSize(),
+      *globalOp.getAlignment(), globalOp.getInitializerAttr(),
+      lowerRelocations(globalOp, builder));
+}
+
+static LogicalResult lowerFuncImport(wasmssa::FuncImportOp importOp,
+                                     OpBuilder &builder) {
+  std::optional<FunctionLinkage> linkage = FunctionLinkage::get(importOp);
+  if (!linkage)
+    return failure();
+  if (linkage->initPriority)
+    return importOp.emitError("an imported function cannot be a constructor");
+  if (importOp->hasAttr("wasm.binding") && linkage->isLocal)
+    return importOp.emitError("an imported function cannot have local binding");
+
+  wasmstack::FuncImportOp::create(
+      builder, importOp.getLoc(), importOp.getSymName(),
+      importOp.getModuleName(), importOp.getImportName(), importOp.getType(),
+      linkage->isWeak);
+  return success();
+}
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -298,6 +412,10 @@ public:
     for (auto dataOp : module.getOps<wami::DataOp>())
       dataToConvert.push_back(dataOp);
 
+    SmallVector<wami::GlobalOp> dataObjectsToConvert;
+    for (auto globalOp : module.getOps<wami::GlobalOp>())
+      dataObjectsToConvert.push_back(globalOp);
+
     SmallVector<wami::TypeFuncOp> typeFuncsToConvert;
     for (auto typeFunc : module.getOps<wami::TypeFuncOp>())
       typeFuncsToConvert.push_back(typeFunc);
@@ -312,8 +430,8 @@ public:
 
     if (importsToConvert.empty() && funcsToConvert.empty() &&
         globalsToConvert.empty() && dataToConvert.empty() &&
-        typeFuncsToConvert.empty() && typeContsToConvert.empty() &&
-        tagsToConvert.empty())
+        dataObjectsToConvert.empty() && typeFuncsToConvert.empty() &&
+        typeContsToConvert.empty() && tagsToConvert.empty())
       return;
 
     // Emit a default linear memory when memory ops or malloc/free runtime
@@ -327,16 +445,13 @@ public:
       }
     }
 
-    if (!needsLinearMemory) {
-      for (auto funcOp : funcsToConvert) {
-        funcOp.walk([&](Operation *nestedOp) {
-          if (isa<wami::LoadOp, wami::StoreOp>(nestedOp))
-            needsLinearMemory = true;
-        });
-        if (needsLinearMemory)
-          break;
-      }
-    }
+    RuntimeRequirements runtimeNeeds;
+    for (auto funcOp : funcsToConvert)
+      funcOp.walk(
+          [&](Operation *nestedOp) { runtimeNeeds.noteOperation(nestedOp); });
+    for (auto globalOp : dataObjectsToConvert)
+      runtimeNeeds.noteGlobal(globalOp);
+    needsLinearMemory |= runtimeNeeds.linearMemory;
 
     // Create builder for emitting new operations
     OpBuilder builder(ctx);
@@ -365,13 +480,17 @@ public:
                                   builder.getStringAttr("memory"));
     }
 
-    // Preserve wasmssa.import_func as wasmstack.import_func declarations.
     for (wasmssa::FuncImportOp importOp : importsToConvert) {
-      wasmstack::FuncImportOp::create(
-          builder, importOp.getLoc(), importOp.getSymNameAttr(),
-          importOp.getModuleNameAttr(), importOp.getImportNameAttr(),
-          TypeAttr::get(importOp.getType()));
+      if (failed(lowerFuncImport(importOp, builder))) {
+        signalPassFailure();
+        return;
+      }
       importOp.erase();
+    }
+
+    if (failed(declareRuntimeImports(runtimeNeeds, module, builder))) {
+      signalPassFailure();
+      return;
     }
 
     // Preserve WAMI stack-switching symbols as WasmStack declarations.
@@ -470,6 +589,11 @@ public:
 
       // Remove the original WasmSSA function
       funcOp.erase();
+    }
+
+    for (wami::GlobalOp globalOp : dataObjectsToConvert) {
+      lowerGlobal(globalOp, builder);
+      globalOp.erase();
     }
 
     if (!dataToConvert.empty() && memorySym.empty()) {

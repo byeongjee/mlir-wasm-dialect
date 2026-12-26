@@ -3,13 +3,13 @@
 // RUN: wasm-validate %t.o
 // RUN: wasm-objdump -x %t.o | FileCheck %s
 
-// CHECK: Import[1]:
-// CHECK: <ext_add1>
-// CHECK: <- env.ext_add1
+// CHECK: Import[2]:
+// CHECK: <- env.__linear_memory
+// CHECK: <env.ext_add1> <- env.ext_add1
 // CHECK: Function[1]:
 // CHECK: <caller>
 // CHECK: symbol table [count=2]
-// CHECK: <ext_add1> func=0 [ undefined
+// CHECK: <env.ext_add1> func=0 [ undefined binding=global
 // CHECK: <caller> func=1
 
 func.func private @ext_add1(%x: i32) -> i32
