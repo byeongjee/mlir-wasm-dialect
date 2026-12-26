@@ -12,8 +12,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "WAMI/ConversionPatterns/WAMIConvertFunc.h"
+#include "WAMI/ConversionPatterns/WAMIConversionUtils.h"
 
+#include "WAMI/WAMIOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/WasmSSA/IR/WasmSSA.h"
 
 namespace mlir::wami {
@@ -70,8 +73,7 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
       auto importOp =
           wasmssa::FuncImportOp::create(rewriter, op.getLoc(), op.getName(),
                                         moduleName, importName, newFuncType);
-      if (Attribute binding = op->getAttr("wasm.binding"))
-        importOp->setAttr("wasm.binding", binding);
+      copyLinkageAttributes(op, importOp);
       rewriter.eraseOp(op);
       return success();
     }
@@ -91,21 +93,31 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
     rewriter.inlineRegionBefore(op.getBody(), newFuncOp.getBody(),
                                 newFuncOp.end());
 
-    // Copy over any attributes (except function type and symbol name)
-    for (const NamedAttribute &namedAttr : op->getAttrs()) {
-      if (namedAttr.getName() != op.getFunctionTypeAttrName() &&
-          namedAttr.getName() != SymbolTable::getSymbolAttrName())
-        newFuncOp->setAttr(namedAttr.getName(), namedAttr.getValue());
-    }
-
-    // The textual form of wasmssa.func cannot spell `sym_visibility`, so a
-    // private (C `static`) function also carries its binding in an attribute
-    // that survives printing and re-parsing between pipeline stages.
-    if (op.isPrivate() && !op->hasAttr("wasm.binding"))
-      newFuncOp->setAttr("wasm.binding", rewriter.getStringAttr("local"));
+    copyLinkageAttributes(op, newFuncOp);
+    if (op.isPrivate() && !op->hasAttr(bindingAttrName))
+      newFuncOp->setAttr(bindingAttrName, rewriter.getStringAttr("local"));
 
     rewriter.eraseOp(op);
     return success();
+  }
+
+private:
+  /// wasmssa.func prints no symbol visibility, so a private (C `static`)
+  /// definition is additionally tagged with a binding that survives a textual
+  /// round trip.
+  static constexpr StringLiteral bindingAttrName = "wasm.binding";
+
+  /// Carries every attribute that is not part of the function's identity
+  /// (visibility, `exported`, `wasm.*` linkage hints) over to the WasmSSA op.
+  static void copyLinkageAttributes(func::FuncOp source, Operation *target) {
+    for (const NamedAttribute &namedAttr : source->getAttrs()) {
+      StringRef name = namedAttr.getName();
+      if (name == source.getFunctionTypeAttrName() ||
+          name == SymbolTable::getSymbolAttrName() ||
+          name == "wasm.import_module" || name == "wasm.import_name")
+        continue;
+      target->setAttr(namedAttr.getName(), namedAttr.getValue());
+    }
   }
 };
 
@@ -148,6 +160,61 @@ struct CallOpLowering : public OpConversionPattern<func::CallOp> {
   }
 };
 
+//===----------------------------------------------------------------------===//
+// UnreachableOp Lowering
+//===----------------------------------------------------------------------===//
+
+/// ub.unreachable ends a function whose last operation never completes (a
+/// noreturn call, an infinite loop, wami.trap). WebAssembly still requires the
+/// function body to be well typed, so the terminator becomes a trap followed
+/// by a return of placeholder values that is never executed.
+struct UnreachableOpLowering : public OpConversionPattern<ub::UnreachableOp> {
+  using OpConversionPattern<ub::UnreachableOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ub::UnreachableOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    std::optional<SmallVector<Type>> resultTypes =
+        getEnclosingFunctionResultTypes(op);
+    if (!resultTypes)
+      return rewriter.notifyMatchFailure(
+          op, "ub.unreachable is supported as a function terminator only");
+
+    if (!isPrecededByTrap(op))
+      TrapOp::create(rewriter, loc);
+    SmallVector<Value> neverReturned;
+    for (Type resultType : *resultTypes) {
+      Value zero = createZeroConstant(resultType, loc, rewriter);
+      if (!zero)
+        return rewriter.notifyMatchFailure(op, "unsupported result type");
+      neverReturned.push_back(zero);
+    }
+    rewriter.replaceOpWithNewOp<wasmssa::ReturnOp>(op, neverReturned);
+    return success();
+  }
+
+private:
+  std::optional<SmallVector<Type>>
+  getEnclosingFunctionResultTypes(Operation *op) const {
+    Operation *parent = op->getParentOp();
+    if (auto function = dyn_cast_or_null<wasmssa::FuncOp>(parent))
+      return SmallVector<Type>(function.getFunctionType().getResults());
+    auto function = dyn_cast_or_null<func::FuncOp>(parent);
+    if (!function)
+      return std::nullopt;
+    SmallVector<Type> resultTypes;
+    if (failed(getTypeConverter()->convertTypes(
+            function.getFunctionType().getResults(), resultTypes)))
+      return std::nullopt;
+    return resultTypes;
+  }
+
+  static bool isPrecededByTrap(Operation *op) {
+    return isa_and_nonnull<TrapOp>(op->getPrevNode());
+  }
+};
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -157,8 +224,8 @@ struct CallOpLowering : public OpConversionPattern<func::CallOp> {
 void populateWAMIConvertFuncPatterns(TypeConverter &typeConverter,
                                      RewritePatternSet &patterns) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<FuncOpLowering, ReturnOpLowering, CallOpLowering>(typeConverter,
-                                                                 context);
+  patterns.add<FuncOpLowering, ReturnOpLowering, CallOpLowering,
+               UnreachableOpLowering>(typeConverter, context);
 }
 
 } // namespace mlir::wami

@@ -13,6 +13,7 @@
 #ifndef WAMI_CONVERSIONPATTERNS_WAMICONVERSIONUTILS_H
 #define WAMI_CONVERSIONPATTERNS_WAMICONVERSIONUTILS_H
 
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Transforms/DialectConversion.h"
 
 namespace mlir::wami {
@@ -31,6 +32,17 @@ LogicalResult normalizeOperandsToTypes(ValueRange inputs, TypeRange targetTypes,
                                        Location loc,
                                        ConversionPatternRewriter &rewriter,
                                        SmallVectorImpl<Value> &results);
+
+/// Creates the zero constant of a WebAssembly numeric type (i32, i64, f32,
+/// f64). Returns a null value for any other type.
+Value createZeroConstant(Type type, Location loc, OpBuilder &builder);
+
+/// Calls the external function \p name, declaring it in the module enclosing
+/// \p anchor when it is not there yet. Fails when the module already holds a
+/// symbol of that name with another signature.
+FailureOr<SmallVector<Value>>
+createRuntimeCall(ConversionPatternRewriter &rewriter, Operation *anchor,
+                  StringRef name, FunctionType signature, ValueRange arguments);
 
 } // namespace mlir::wami
 
