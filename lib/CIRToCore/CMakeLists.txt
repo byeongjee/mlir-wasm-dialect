@@ -7,15 +7,22 @@ add_mlir_dialect_library(
   RecordABI.cpp
   WasmABI.cpp
   ConversionPatterns/CIRConvertArithmetic.cpp
+  ConversionPatterns/CIRConvertAtomics.cpp
+  ConversionPatterns/CIRConvertBitfields.cpp
+  ConversionPatterns/CIRConvertBuiltins.cpp
   ConversionPatterns/CIRConvertCalls.cpp
   ConversionPatterns/CIRConvertCasts.cpp
   ConversionPatterns/CIRConvertConstants.cpp
   ConversionPatterns/CIRConvertControlFlow.cpp
+  ConversionPatterns/CIRConvertFloatBuiltins.cpp
   ConversionPatterns/CIRConvertFunc.cpp
   ConversionPatterns/CIRConvertGlobals.cpp
+  ConversionPatterns/CIRConvertInlineAsm.cpp
+  ConversionPatterns/CIRConvertIntegerBuiltins.cpp
   ConversionPatterns/CIRConvertMemory.cpp
   ConversionPatterns/CIRConvertVarArgs.cpp
   ConversionPatterns/ConversionUtils.cpp
+  ConversionPatterns/LibraryCalls.cpp
   ConversionPatterns/MemoryAccess.cpp
   ConversionPatterns/PassedValues.cpp
   ADDITIONAL_HEADER_DIRS
@@ -30,6 +37,7 @@ add_mlir_dialect_library(
   MLIRArithDialect
   MLIRControlFlowDialect
   MLIRFuncDialect
+  MLIRMathDialect
   MLIRUBDialect
   MLIRPass
   MLIRTransforms

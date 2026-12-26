@@ -71,24 +71,12 @@ cir.func @vector_arithmetic(%p: !cir.ptr<!cir.vector<4 x !s32i>>) {
 
 // -----
 
-!s32i = !cir.int<s, 32>
+!u8i = !cir.int<u, 8>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.func @atomic_load(%p: !cir.ptr<!s32i>) -> !s32i {
-// expected-error@+2 {{convert-cir-to-core: unsupported atomic load}}
-// expected-error@+1 {{failed to legalize operation 'cir.load'}}
-  %0 = cir.load atomic(seq_cst) %p : !cir.ptr<!s32i>, !s32i
-  cir.return %0 : !s32i
-}
-}
-
-// -----
-
-!u32i = !cir.int<u, 32>
-module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.func @operation_without_a_pattern(%a: !u32i) -> !u32i {
-// expected-error@+1 {{failed to legalize operation 'cir.byte_swap'}}
-  %0 = cir.byte_swap %a : !u32i
-  cir.return %0 : !u32i
+cir.func @operation_without_a_pattern() -> !cir.ptr<!u8i> {
+// expected-error@+1 {{failed to legalize operation 'cir.address_of_return_address'}}
+  %0 = cir.address_of_return_address : !cir.ptr<!u8i>
+  cir.return %0 : !cir.ptr<!u8i>
 }
 }
 
@@ -112,4 +100,102 @@ cir.func @original() {
 // expected-error@+2 {{convert-cir-to-core: unsupported function alias @alias}}
 // expected-error@+1 {{failed to legalize operation 'cir.func'}}
 cir.func @alias() alias(@original)
+}
+
+// -----
+
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @assembly_instructions() {
+// expected-error@+2 {{convert-cir-to-core: unsupported inline assembly with template 'nop'}}
+// expected-error@+1 {{failed to legalize operation 'cir.asm'}}
+  cir.asm(x86_att, out = [], in = [], in_out = [], {"nop" ""})
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @assembly_float_from_integer(%a: !s32i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported inline assembly output of '!cir.float' tied to an input of '!cir.int<s, 32>'}}
+// expected-error@+1 {{failed to legalize operation 'cir.asm'}}
+  %0 = cir.asm(x86_att, out = [], in = [%a : !s32i], in_out = [], {"" "=r,0"}) -> !cir.float
+  cir.return
+}
+}
+
+// -----
+
+!u32i = !cir.int<u, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @return_address() {
+  %0 = cir.const #cir.int<0> : !u32i
+// expected-error@+2 {{convert-cir-to-core: unsupported return address, which wasm code cannot observe}}
+// expected-error@+1 {{failed to legalize operation 'cir.return_address'}}
+  %1 = cir.return_address(%0)
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @llvm_intrinsic(%a: !s32i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported LLVM intrinsic 'aarch64.dmb'}}
+// expected-error@+1 {{failed to legalize operation 'cir.call_llvm_intrinsic'}}
+  cir.call_llvm_intrinsic "aarch64.dmb" %a : (!s32i) -> ()
+  cir.return
+}
+}
+
+// -----
+
+!s128i = !cir.int<s, 128>
+!u128i = !cir.int<u, 128>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @overflow_beyond_128_bits(%a: !u128i, %b: !u128i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported overflow check that needs 129-bit arithmetic}}
+// expected-error@+1 {{failed to legalize operation 'cir.add.overflow'}}
+  %r, %o = cir.add.overflow %a, %b : !u128i -> !s128i
+  cir.return
+}
+}
+
+// -----
+
+!f128 = !cir.long_double<!cir.f128>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @long_double_maximum(%a: !f128, %b: !f128) {
+// expected-error@+2 {{convert-cir-to-core: unsupported 'cir.fmaximum' on '!cir.long_double<!cir.f128>'}}
+// expected-error@+1 {{failed to legalize operation 'cir.fmaximum'}}
+  %0 = cir.fmaximum %a, %b : !f128
+  cir.return
+}
+}
+
+// -----
+
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @atomic_maximum_number(%p: !cir.ptr<!cir.float>, %v: !cir.float) {
+// expected-error@+2 {{convert-cir-to-core: unsupported atomic 'maximum_num' on '!cir.float'}}
+// expected-error@+1 {{failed to legalize operation 'cir.atomic.fetch'}}
+  %0 = cir.atomic.fetch maximum_num seq_cst syncscope(system) %p, %v : (!cir.ptr<!cir.float>, !cir.float) -> !cir.float
+  cir.return
+}
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+!f = !cir.double
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.global external @ldexp = #cir.int<0> : !s32i
+cir.func @library_function_name_clash(%x: !f, %e: !s32i) {
+// expected-error@+2 {{convert-cir-to-core: unsupported call of library function @ldexp, whose name the module uses differently}}
+// expected-error@+1 {{failed to legalize operation 'cir.ldexp'}}
+  %0 = cir.ldexp %x, %e : !f, !s32i
+  cir.return
+}
 }

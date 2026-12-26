@@ -14,12 +14,18 @@
 #include "CIRToCore/CIRToCorePasses.h"
 #include "CIRToCore/ConversionContext.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertArithmetic.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertAtomics.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertBitfields.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertBuiltins.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCalls.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCasts.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertConstants.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertControlFlow.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertFloatBuiltins.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertFunc.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertGlobals.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertInlineAsm.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertIntegerBuiltins.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVarArgs.h"
 #include "WAMI/WAMIDialect.h"
@@ -28,6 +34,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -51,6 +58,12 @@ static void populateCIRToCorePatterns(ConversionContext &context,
   populateCIRConvertGlobalsPatterns(context, patterns);
   populateCIRConvertMemoryPatterns(context, patterns);
   populateCIRConvertVarArgsPatterns(context, patterns);
+  populateCIRConvertBitfieldsPatterns(context, patterns);
+  populateCIRConvertInlineAsmPatterns(context, patterns);
+  populateCIRConvertAtomicsPatterns(context, patterns);
+  populateCIRConvertIntegerBuiltinsPatterns(context, patterns);
+  populateCIRConvertFloatBuiltinsPatterns(context, patterns);
+  populateCIRConvertBuiltinsPatterns(context, patterns);
 }
 
 /// The conversion driver never visits unreachable blocks, which would leave

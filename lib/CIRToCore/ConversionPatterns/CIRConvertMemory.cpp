@@ -105,8 +105,6 @@ struct LoadOpLowering : CIRToCorePattern<cir::LoadOp> {
   LogicalResult
   matchAndRewrite(cir::LoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (op.getMemOrder())
-      return unsupported(op.getLoc(), "atomic load");
     FailureOr<Value> value =
         loadValue(context, rewriter, op.getLoc(), op.getResult().getType(),
                   adaptor.getAddr(), {op.getAlignment(), op.getIsVolatile()});
@@ -123,8 +121,6 @@ struct StoreOpLowering : CIRToCorePattern<cir::StoreOp> {
   LogicalResult
   matchAndRewrite(cir::StoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (op.getMemOrder())
-      return unsupported(op.getLoc(), "atomic store");
     if (failed(storeValue(context, rewriter, op.getLoc(),
                           op.getValue().getType(), adaptor.getValue(),
                           adaptor.getAddr(),
