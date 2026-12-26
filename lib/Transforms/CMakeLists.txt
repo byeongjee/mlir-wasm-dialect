@@ -7,6 +7,7 @@ add_mlir_dialect_library(
   ReassociateAdditions.cpp
   ReassociateReductions.cpp
   SimplifyRemainder.cpp
+  ScfIndexSwitchToIf.cpp
   ScfLoopUnroll.cpp
   StrengthReduce.cpp
   UbPoisonToZero.cpp
