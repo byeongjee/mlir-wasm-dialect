@@ -21,12 +21,27 @@ namespace mlir::wasmstack {
 // Dependency Analysis
 //===----------------------------------------------------------------------===//
 
+static bool isNeverWrittenLocal(Value local) {
+  return llvm::all_of(local.getUsers(), [](Operation *user) {
+    return isa<wasmssa::LocalGetOp>(user);
+  });
+}
+
 DepInfo queryDependencies(Operation *op) {
   DepInfo info;
 
-  // Cheap SSA-only operations are safe to reorder.
-  if (isa<wasmssa::ConstOp, wasmssa::LocalGetOp, wasmssa::LocalSetOp,
-          wasmssa::LocalTeeOp>(op)) {
+  if (isa<wasmssa::ConstOp>(op))
+    return info;
+
+  // A read of a local commutes with everything except a write of that local.
+  // Locals that are written are not tracked individually: their reads and
+  // writes keep their order relative to every other operation.
+  if (auto localGet = dyn_cast<wasmssa::LocalGetOp>(op)) {
+    info.hasSideEffects = !isNeverWrittenLocal(localGet.getLocalVar());
+    return info;
+  }
+  if (isa<wasmssa::LocalSetOp, wasmssa::LocalTeeOp>(op)) {
+    info.hasSideEffects = true;
     return info;
   }
 
@@ -128,14 +143,10 @@ bool isSafeToMove(Operation *defOp, Operation *insertBefore) {
 }
 
 bool shouldRematerialize(Operation *op) {
-  // Constants are always cheap to rematerialize
   if (isa<wasmssa::ConstOp>(op))
     return true;
-
-  // Local.get is cheap (in the source dialect)
-  if (isa<wasmssa::LocalGetOp>(op))
-    return true;
-
+  if (auto localGet = dyn_cast<wasmssa::LocalGetOp>(op))
+    return isNeverWrittenLocal(localGet.getLocalVar());
   return false;
 }
 

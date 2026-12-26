@@ -91,8 +91,7 @@ void WasmStackEmitter::emitSuspend(wami::SuspendOp suspendOp) {
   }
 
   SuspendOp::create(builder, loc, tag);
-  for (Value result : llvm::reverse(suspendOp->getResults()))
-    materializeResult(loc, result);
+  materializeResults(loc, suspendOp->getResults());
 }
 
 void WasmStackEmitter::emitResume(wami::ResumeOp resumeOp) {
@@ -167,8 +166,7 @@ void WasmStackEmitter::emitResume(wami::ResumeOp resumeOp) {
 
   ResumeOp::create(builder, loc, contType,
                    ArrayAttr::get(builder.getContext(), handlers));
-  for (Value result : llvm::reverse(resumeOp->getResults()))
-    materializeResult(loc, result);
+  materializeResults(loc, resumeOp->getResults());
 }
 
 void WasmStackEmitter::emitResumeThrow(wami::ResumeThrowOp resumeThrowOp) {
@@ -285,8 +283,7 @@ void WasmStackEmitter::emitBarrier(wami::BarrierOp barrierOp) {
   FunctionType barrierType =
       FunctionType::get(builder.getContext(), inputTypes, resultTypes);
   BarrierOp::create(builder, loc, TypeAttr::get(barrierType));
-  for (Value result : llvm::reverse(barrierOp->getResults()))
-    materializeResult(loc, result);
+  materializeResults(loc, barrierOp->getResults());
 }
 
 } // namespace mlir::wasmstack

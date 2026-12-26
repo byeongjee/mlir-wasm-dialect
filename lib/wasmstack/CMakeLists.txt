@@ -10,6 +10,7 @@ add_mlir_dialect_library(
   WasmStackEmitter.cpp
   WasmStackMemoryEmitter.cpp
   WasmStackNumericEmitter.cpp
+  WasmStackOperandStack.cpp
   WasmStackSwitchingEmitter.cpp
   VerifyWasmStack.cpp
   WasmStackLinkingOps.cpp

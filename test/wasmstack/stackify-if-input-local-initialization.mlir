@@ -5,13 +5,11 @@
 
 // CHECK-LABEL: wasmstack.func @if_inputs
 // CHECK: wasmstack.if @{{.*}} : ([i32]) -> [i32] then {
-// CHECK-NEXT: wasmstack.local.set [[THEN:[0-9]+]] : i32
-// CHECK-NEXT: wasmstack.local.get [[THEN]] : i32
+// CHECK-NEXT: wasmstack.local.tee [[THEN:[0-9]+]] : i32
 // CHECK-NEXT: wasmstack.local.get [[THEN]] : i32
 // CHECK-NEXT: wasmstack.add : i32
 // CHECK: } else {
-// CHECK-NEXT: wasmstack.local.set [[ELSE:[0-9]+]] : i32
-// CHECK-NEXT: wasmstack.local.get [[ELSE]] : i32
+// CHECK-NEXT: wasmstack.local.tee [[ELSE:[0-9]+]] : i32
 // CHECK-NEXT: wasmstack.local.get [[ELSE]] : i32
 // CHECK-NEXT: wasmstack.add : i32
 

@@ -55,9 +55,6 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
   for (Value v : walker.getLocalOrder())
     if (walker.getValuesNeedingLocals().contains(v))
       plan.requireLocal(v);
-  for (Value v : walker.getTeeOrder())
-    if (walker.getValuesNeedingTee().contains(v))
-      plan.requireTee(v);
 
   // Conservatively materialize all block arguments as locals.
   allocateLocalsForBlockArgsOrdered(funcOp.getBody(), plan.needsLocal,
@@ -85,21 +82,7 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
     }
   });
 
-  // Local-only policy takes precedence over tee.
-  for (Value v : plan.needsLocal)
-    plan.needsTee.erase(v);
-
   bool policyError = false;
-  for (Value v : plan.needsTee) {
-    if (plan.needsLocal.contains(v)) {
-      funcOp.emitError("internal stackification policy error: value is both "
-                       "local-only and tee-backed");
-      policyError = true;
-      break;
-    }
-  }
-  if (policyError)
-    return failure();
 
   // Control-flow interface operands must be local-backed.
   funcOp.walk([&](wasmssa::BlockReturnOp blockReturnOp) {
@@ -133,16 +116,6 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
   });
 
   return policyError ? failure() : success();
-}
-
-static SmallVector<Value> getFilteredTeeOrder(const StackificationPlan &plan) {
-  SmallVector<Value> filtered;
-  filtered.reserve(plan.teeOrder.size());
-  for (Value v : plan.getTeeOrder()) {
-    if (plan.isTee(v) && !plan.isLocal(v))
-      filtered.push_back(v);
-  }
-  return filtered;
 }
 
 static Type toWasmStackType(Type srcType, MLIRContext *ctx) {
@@ -549,14 +522,11 @@ public:
         return;
       }
 
-      SmallVector<Value> teeOrder = getFilteredTeeOrder(plan);
-
       // Allocate local indices
       LocalAllocator allocator;
-      allocator.allocate(funcOp, plan.getLocalOrder(), teeOrder);
+      allocator.allocate(funcOp, plan.getLocalOrder());
 
       unsigned numValuesNeedingLocals = plan.needsLocal.size();
-      unsigned numValuesNeedingTee = plan.needsTee.size();
       unsigned numAllocatedLocals = allocator.getNumLocals();
       unsigned numParams = allocator.getNumParams();
       unsigned numIntroducedLocals =
@@ -564,21 +534,19 @@ public:
       LLVM_DEBUG(llvm::dbgs()
                  << "convert-to-wasmstack: @" << funcOp.getSymName()
                  << " values-needing-locals=" << numValuesNeedingLocals
-                 << ", values-needing-tee=" << numValuesNeedingTee
                  << ", introduced-locals=" << numIntroducedLocals
                  << " (params=" << numParams
                  << ", total-locals=" << numAllocatedLocals << ")\n");
       if (emitStats) {
         funcOp.emitRemark() << "stackification stats: values-needing-locals="
                             << numValuesNeedingLocals
-                            << ", values-needing-tee=" << numValuesNeedingTee
                             << ", introduced-locals=" << numIntroducedLocals
                             << " (params=" << numParams
                             << ", total-locals=" << numAllocatedLocals << ")";
       }
 
       // Emit WasmStack function
-      WasmStackEmitter emitter(builder, allocator, plan.needsTee);
+      WasmStackEmitter emitter(builder, allocator);
       emitter.emitFunction(funcOp);
       if (emitter.hasFailed()) {
         signalPassFailure();

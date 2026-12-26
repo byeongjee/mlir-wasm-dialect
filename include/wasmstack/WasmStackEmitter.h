@@ -50,10 +50,18 @@ struct FunctionLinkage {
 class WasmStackEmitter {
   OpBuilder &builder;
   const LocalAllocator &allocator;
-  const DenseSet<Value> &needsTee;
 
-  /// Tracks which values have been emitted to the stack
-  DenseSet<Value> emittedToStack;
+  /// SSA values that live on the WebAssembly operand stack of the frame being
+  /// emitted, bottom first. Only values without a local are tracked.
+  SmallVector<Value> valueStack;
+
+  /// Operands the instruction being assembled takes from `valueStack`, in
+  /// operand order, and whether it already pushed an operand from a local.
+  SmallVector<Value> operandsTakenFromStack;
+  bool pushedLocalOperand = false;
+
+  /// The source operation being emitted, for diagnostics.
+  Operation *currentOp = nullptr;
 
   /// Sticky failure bit for fail-fast emission.
   bool failed = false;
@@ -76,9 +84,8 @@ public:
     Reinterpret,
   };
 
-  WasmStackEmitter(OpBuilder &builder, const LocalAllocator &allocator,
-                   const DenseSet<Value> &needsTee)
-      : builder(builder), allocator(allocator), needsTee(needsTee) {}
+  WasmStackEmitter(OpBuilder &builder, const LocalAllocator &allocator)
+      : builder(builder), allocator(allocator) {}
 
   /// Emit a WasmStack function from a WasmSSA function
   FuncOp emitFunction(wasmssa::FuncOp srcFunc);
@@ -101,20 +108,32 @@ private:
   template <typename WasmStackOp>
   void emitBinaryOp(Operation *srcOp, Value lhs, Value rhs, Value result);
 
-  /// Emit an operand value if it's not already on stack.
-  /// If the value is on stack, mark it as CONSUMED (remove from emittedToStack)
-  /// so that subsequent uses will fetch it via local.get.
+  /// Makes `value` the next operand of the instruction being assembled: a
+  /// stack-resident value is taken where it is, a local-backed one is pushed
+  /// with local.get.
   void emitOperandIfNeeded(Value value);
 
-  /// Materialize SSA block arguments at control-flow region entry.
-  /// Local-backed arguments are consumed from stack via local.set in reverse
-  /// order; one-shot arguments remain stack-backed.
+  /// Pushes a local, folding a directly preceding local.set of the same local
+  /// into a local.tee.
+  void emitLocalGet(Location loc, unsigned localIndex);
+
+  /// Closes the operand list of the instruction being assembled and checks
+  /// that the operands taken from the stack were its top, in operand order.
+  void finishInstruction();
+
+  void requireEmptyValueStack();
+
+  /// Reports a condition the stackification analysis must rule out.
+  void failInternal(StringRef message);
+
+  /// Stores the values a control-flow region receives on the stack into the
+  /// locals of its entry block arguments.
   void materializeEntryBlockArguments(Block &block);
 
   /// Generate a unique label for control flow structures
   std::string generateLabel(StringRef prefix);
 
-  /// RAII guard to save/restore emittedToStack state for control flow regions
+  /// RAII guard giving a control-flow region its own operand stack frame.
   class ScopedStackState;
 
   /// RAII guard for label stack management.
@@ -219,11 +238,12 @@ private:
   /// Emit a WasmSSA call operation
   void emitCall(wasmssa::FuncCallOp callOp);
 
-  /// Materialize an operation result according to stackification policy:
-  /// - `needsTee`: keep value on stack and mirror to local
-  /// - local without `needsTee`: spill to local and keep stack clean
-  /// - no local: keep value on stack
+  /// Stores the result an instruction pushed into its local, or leaves it on
+  /// the stack when it has none.
   void materializeResult(Location loc, Value result);
+
+  /// Stores the results an instruction pushed, the last one on top.
+  void materializeResults(Location loc, ValueRange results);
 
   /// Drop stack-resident results for operations whose SSA results are unused.
   void dropUnusedResults(Operation *op);

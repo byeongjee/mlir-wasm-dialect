@@ -46,8 +46,7 @@ public:
   static Type normalizeValueType(Value value);
 
   /// Allocate locals for a function
-  void allocate(wasmssa::FuncOp funcOp, ArrayRef<Value> needsLocalOrdered,
-                ArrayRef<Value> needsTeeOrdered);
+  void allocate(wasmssa::FuncOp funcOp, ArrayRef<Value> needsLocalOrdered);
 
   /// Get the local index for a value, or -1 if not allocated
   int getLocalIndex(Value value) const;

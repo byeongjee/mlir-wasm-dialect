@@ -233,8 +233,7 @@ void WasmStackEmitter::emitCallIndirect(wami::CallIndirectOp callOp) {
                              runtime::indirectFunctionTableSymbol),
       TypeAttr::get(callOp.getCalleeType()));
 
-  for (Value result : llvm::reverse(callOp.getResults()))
-    materializeResult(loc, result);
+  materializeResults(loc, callOp.getResults());
 }
 
 void WasmStackEmitter::emitMemoryCopy(wami::MemoryCopyOp copyOp) {

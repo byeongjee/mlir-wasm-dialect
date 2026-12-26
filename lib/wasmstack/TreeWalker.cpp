@@ -63,16 +63,8 @@ static bool maybeCommuteForOrdering(Operation *op, unsigned operandIdx) {
 }
 
 void TreeWalker::requireLocal(Value value) {
-  needsTee.erase(value);
   if (needsLocal.insert(value).second)
     localOrder.push_back(value);
-}
-
-void TreeWalker::requireTee(Value value) {
-  if (needsLocal.contains(value))
-    return;
-  if (needsTee.insert(value).second)
-    teeOrder.push_back(value);
 }
 
 void TreeWalker::processRegion(Region &region) {
@@ -156,8 +148,8 @@ void TreeWalker::processOperation(Operation *op) {
     // also be on-demand. Otherwise this operand could be pre-emitted and appear
     // below earlier operands on the stack, breaking ordered semantics.
     //
-    // Exception: repeated operands (e.g., `%x, %x`) can still use tee/local.get
-    // without violating order and should keep that optimization path.
+    // Exception: a repeated operand (`%x, %x`) is pushed right after its
+    // first occurrence either way.
     if (requireOnDemand && !hasEarlierEquivalent) {
       requireLocal(operand);
       continue;
@@ -174,9 +166,6 @@ void TreeWalker::processOperation(Operation *op) {
         stackifiedOps.insert(clone);
         processOperation(clone);
       }
-      // Non-rematerializable ops that are already stackified: the first use
-      // consumes from stack, other uses need locals (handled by tee/local
-      // logic when defOp was first processed)
       continue;
     }
 
@@ -198,13 +187,7 @@ void TreeWalker::processOperation(Operation *op) {
       rematerializedOriginals.insert(defOp);
       processOperation(clone);
     } else {
-      // Can't stackify directly - check if we can use tee
-      // Tee is useful when one use can consume from stack, others from local
-      if (canUseTee(defOp, operand)) {
-        requireTee(operand);
-      } else {
-        requireLocal(operand);
-      }
+      requireLocal(operand);
     }
   }
 }
@@ -214,21 +197,6 @@ void TreeWalker::eraseDeadRematerializedOps() {
     if (original->use_empty())
       original->erase();
   rematerializedOriginals.clear();
-}
-
-bool TreeWalker::canUseTee(Operation *defOp, Value value) {
-  // Must have multiple uses
-  if (useCount.hasSingleUse(value))
-    return false;
-
-  // Check if any use is immediately after defOp (or can be made so)
-  for (Operation *user : value.getUsers()) {
-    // Check if we can move defOp immediately before this user
-    if (defOp->getBlock() == user->getBlock() && isSafeToMove(defOp, user)) {
-      return true; // At least one use can consume from stack
-    }
-  }
-  return false;
 }
 
 bool TreeWalker::canStackify(Operation *defOp, Operation *useOp) {

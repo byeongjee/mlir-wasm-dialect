@@ -100,25 +100,25 @@ std::optional<FunctionLinkage> FunctionLinkage::get(Operation *funcOp) {
 // RAII Guards
 //===----------------------------------------------------------------------===//
 
-/// RAII guard to save/restore emittedToStack state for control flow regions
-/// Each WebAssembly control flow region has its own stack frame.
-/// In WebAssembly, when entering a control flow construct (if, block, loop),
-/// the inner stack starts fresh - outer stack values are NOT accessible
-/// except through locals. We must clear emittedToStack on entry so that
-/// values from the outer scope are re-emitted (via local.get or
-/// rematerialization) inside the inner scope.
+/// A WebAssembly control-flow region starts with an empty operand stack of its
+/// own and must leave nothing behind except its results, which the emitter
+/// never tracks as SSA values. The values of the enclosing frame stay below
+/// and become reachable again when the region ends.
 class WasmStackEmitter::ScopedStackState {
   WasmStackEmitter &emitter;
-  DenseSet<Value> savedState;
+  SmallVector<Value> enclosingFrame;
 
 public:
-  ScopedStackState(WasmStackEmitter &emitter)
-      : emitter(emitter), savedState(emitter.emittedToStack) {
-    // Clear emittedToStack for the inner scope - WebAssembly control flow
-    // regions have their own stack frame
-    emitter.emittedToStack.clear();
+  ScopedStackState(WasmStackEmitter &emitter) : emitter(emitter) {
+    emitter.finishInstruction();
+    enclosingFrame = std::move(emitter.valueStack);
+    emitter.valueStack.clear();
   }
-  ~ScopedStackState() { emitter.emittedToStack = std::move(savedState); }
+  ~ScopedStackState() {
+    emitter.finishInstruction();
+    emitter.requireEmptyValueStack();
+    emitter.valueStack = std::move(enclosingFrame);
+  }
 };
 
 /// RAII guard for label stack management.
@@ -212,34 +212,10 @@ FuncOp WasmStackEmitter::emitFunction(wasmssa::FuncOp srcFunc) {
     while (currentBlock && !processed.contains(currentBlock)) {
       processed.insert(currentBlock);
 
-      if (isEntryBlock) {
-        // For the entry block, arguments are function parameters which are
-        // already in locals - just mark them as available for local.get.
-        for (BlockArgument arg : currentBlock->getArguments()) {
-          emittedToStack.insert(arg);
-        }
+      if (isEntryBlock)
         isEntryBlock = false;
-      } else {
-        // For successor blocks (after control flow), arguments represent
-        // values on the stack. If they have locals allocated (multi-use or
-        // used in nested control flow), emit local.set to save them.
-        // IMPORTANT: Process in REVERSE order because stack is LIFO.
-        auto args = currentBlock->getArguments();
-        for (auto it = args.rbegin(); it != args.rend(); ++it) {
-          BlockArgument arg = *it;
-          int idx = allocator.getLocalIndex(arg);
-          if (idx >= 0) {
-            // Set the value to local (consumes from stack)
-            LocalSetOp::create(
-                builder, arg.getLoc(), static_cast<uint32_t>(idx),
-                allocator.getLocalType(static_cast<unsigned>(idx)));
-          } else {
-            // No local allocated - this arg is used only once immediately
-            // Keep it on stack by marking as emitted
-            emittedToStack.insert(arg);
-          }
-        }
-      }
+      else
+        materializeEntryBlockArguments(*currentBlock);
 
       // Emit all operations EXCEPT the terminator
       for (Operation &op : currentBlock->without_terminator()) {
@@ -261,6 +237,8 @@ FuncOp WasmStackEmitter::emitFunction(wasmssa::FuncOp srcFunc) {
         currentBlock = nullptr;
       }
     }
+    finishInstruction();
+    requireEmptyValueStack();
   }
 
   return dstFunc;
@@ -276,17 +254,6 @@ void WasmStackEmitter::emitOperationAndDropUnused(Operation *op) {
   dropUnusedResults(op);
 }
 
-void WasmStackEmitter::dropUnusedResults(Operation *op) {
-  Location loc = op->getLoc();
-  // Pop in reverse result order so we consume current stack top first.
-  for (Value result : llvm::reverse(op->getResults())) {
-    if (!emittedToStack.contains(result))
-      continue;
-    DropOp::create(builder, loc, toWasmStackType(result));
-    emittedToStack.erase(result);
-  }
-}
-
 void WasmStackEmitter::fail(Operation *op, StringRef message) {
   if (failed)
     return;
@@ -294,32 +261,11 @@ void WasmStackEmitter::fail(Operation *op, StringRef message) {
   op->emitError(message);
 }
 
-void WasmStackEmitter::materializeResult(Location loc, Value result) {
-  int idx = allocator.getLocalIndex(result);
-
-  // No local allocated: keep result on value stack.
-  if (idx < 0) {
-    emittedToStack.insert(result);
-    return;
-  }
-
-  // Tee policy: keep stack value for first consumer while also storing it.
-  if (needsTee.contains(result)) {
-    LocalTeeOp::create(builder, loc, static_cast<uint32_t>(idx),
-                       allocator.getLocalType(static_cast<unsigned>(idx)));
-    emittedToStack.insert(result);
-    return;
-  }
-
-  // Local-only policy: materialize into local and keep stack clean.
-  LocalSetOp::create(builder, loc, static_cast<uint32_t>(idx),
-                     allocator.getLocalType(static_cast<unsigned>(idx)));
-  emittedToStack.erase(result);
-}
-
 void WasmStackEmitter::emitOperation(Operation *op) {
+  finishInstruction();
   if (failed)
     return;
+  currentOp = op;
 
   Location loc = op->getLoc();
 
@@ -690,53 +636,6 @@ void WasmStackEmitter::emitBinaryOp(Operation *srcOp, Value lhs, Value rhs,
   materializeResult(loc, result);
 }
 
-void WasmStackEmitter::emitOperandIfNeeded(Value value) {
-  if (failed)
-    return;
-
-  // If already emitted to stack, mark as consumed and return
-  if (emittedToStack.contains(value)) {
-    emittedToStack.erase(value); // Mark as consumed
-    return;
-  }
-
-  // If it has a local, emit local.get
-  int idx = allocator.getLocalIndex(value);
-  if (idx >= 0) {
-    LocalGetOp::create(builder, value.getLoc(), static_cast<uint32_t>(idx),
-                       allocator.getLocalType(static_cast<unsigned>(idx)));
-    return;
-  }
-
-  if (Operation *defOp = value.getDefiningOp()) {
-    fail(defOp, "value is neither on stack nor local-backed");
-    return;
-  }
-  if (auto blockArg = dyn_cast<BlockArgument>(value)) {
-    Operation *contextOp = blockArg.getOwner()->getParentOp();
-    fail(contextOp, "block argument is neither on stack nor local-backed");
-    return;
-  }
-  fail(builder.getBlock()->getParentOp(),
-       "operand is neither on stack nor local-backed");
-}
-
-void WasmStackEmitter::materializeEntryBlockArguments(Block &block) {
-  // Block arguments represent values on stack at block entry.
-  // Process in reverse because stack is LIFO.
-  auto args = block.getArguments();
-  for (auto it = args.rbegin(); it != args.rend(); ++it) {
-    BlockArgument arg = *it;
-    int idx = allocator.getLocalIndex(arg);
-    if (idx >= 0) {
-      LocalSetOp::create(builder, arg.getLoc(), static_cast<uint32_t>(idx),
-                         allocator.getLocalType(static_cast<unsigned>(idx)));
-    } else {
-      emittedToStack.insert(arg);
-    }
-  }
-}
-
 std::string WasmStackEmitter::generateLabel(StringRef prefix) {
   return (prefix + "_" + Twine(labelCounter++)).str();
 }
@@ -787,7 +686,6 @@ void WasmStackEmitter::emitBlock(wasmssa::BlockOp blockOp) {
   Block *entryBlock = new Block();
   wasmBlock.getBody().push_back(entryBlock);
 
-  // Save current insertion point and emittedToStack state
   OpBuilder::InsertionGuard guard(builder);
   ScopedStackState stackGuard(*this);
   // Push label - ScopedLabel ensures it's popped when we exit this scope
@@ -861,7 +759,6 @@ void WasmStackEmitter::emitLoop(wasmssa::LoopOp loopOp) {
   Block *entryBlock = new Block();
   wasmLoop.getBody().push_back(entryBlock);
 
-  // Save current insertion point and emittedToStack state
   OpBuilder::InsertionGuard guard(builder);
   ScopedStackState stackGuard(*this);
   // Push label - ScopedLabel ensures it's popped when we exit this scope.
@@ -1011,6 +908,8 @@ void WasmStackEmitter::emitBranchIf(wasmssa::BranchIfOp branchIfOp) {
 Block *WasmStackEmitter::emitTerminatorAndGetNext(Operation *terminator,
                                                   bool isInLoop) {
   Location loc = terminator->getLoc();
+  finishInstruction();
+  currentOp = terminator;
 
   // Handle structured control flow terminators (loop, block, if)
   // These have nested regions and a successor block
@@ -1281,11 +1180,7 @@ void WasmStackEmitter::emitCall(wasmssa::FuncCallOp callOp) {
 
   CallOp::create(builder, loc, callOp.getCalleeAttr(), TypeAttr::get(funcType));
 
-  // WebAssembly pushes multi-value results with the last result on top.
-  // Materialize in reverse so local-backed assignment preserves SSA order.
-  for (Value result : llvm::reverse(callOp.getResults())) {
-    materializeResult(loc, result);
-  }
+  materializeResults(loc, callOp.getResults());
 }
 
 // Explicit template instantiations for all binary operations

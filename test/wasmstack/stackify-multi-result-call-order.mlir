@@ -9,8 +9,7 @@
 // CHECK: wasmstack.local [[L1:[0-9]+]] : i32
 // CHECK: wasmstack.call @swap : (i32, i32) -> (i32, i32)
 // CHECK-NEXT: wasmstack.local.set [[L1]] : i32
-// CHECK-NEXT: wasmstack.local.set [[L0]] : i32
-// CHECK: wasmstack.local.get [[L0]] : i32
+// CHECK-NEXT: wasmstack.local.tee [[L0]] : i32
 // CHECK-NEXT: wasmstack.local.get [[L1]] : i32
 // CHECK-NEXT: wasmstack.sub : i32
 

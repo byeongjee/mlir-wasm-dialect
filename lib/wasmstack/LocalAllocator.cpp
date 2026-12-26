@@ -42,8 +42,7 @@ Type LocalAllocator::normalizeValueType(Value value) {
 }
 
 void LocalAllocator::allocate(wasmssa::FuncOp funcOp,
-                              ArrayRef<Value> needsLocalOrdered,
-                              ArrayRef<Value> needsTeeOrdered) {
+                              ArrayRef<Value> needsLocalOrdered) {
   // First, assign indices to parameters
   // WasmSSA functions use !wasmssa<local ref to T> for parameters
   // The block arguments in the entry block are the parameters
@@ -63,14 +62,6 @@ void LocalAllocator::allocate(wasmssa::FuncOp funcOp,
 
   // Assign indices to values that need full locals (local.set/local.get)
   for (Value value : needsLocalOrdered) {
-    if (!localIndices.count(value)) {
-      localIndices[value] = nextLocalIdx++;
-      localTypes.push_back(normalizeValueType(value));
-    }
-  }
-
-  // Assign indices to values that use tee (local.tee + local.get)
-  for (Value value : needsTeeOrdered) {
     if (!localIndices.count(value)) {
       localIndices[value] = nextLocalIdx++;
       localTypes.push_back(normalizeValueType(value));
