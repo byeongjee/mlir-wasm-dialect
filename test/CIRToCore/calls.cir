@@ -211,4 +211,18 @@ cir.func @incompatible_call_traps(%a: !cir.double) -> !s32i {
   cir.return %2 : !s32i
 }
 
+cir.func private @setjmp(!cir.ptr<!s32i>) -> !s32i attributes {returns_twice}
+cir.func private @longjmp(!cir.ptr<!s32i>, !s32i)
+
+// lower-setjmp implements both.
+
+// CHECK-LABEL: func.func @library_nonlocal_jumps(
+// CHECK:         call @setjmp(%{{.*}}) : (i32) -> i32
+// CHECK:         call @longjmp(%{{.*}}, %{{.*}}) : (i32, i32) -> ()
+cir.func @library_nonlocal_jumps(%env: !cir.ptr<!s32i>) {
+  %0 = cir.call @setjmp(%env) {returns_twice} : (!cir.ptr<!s32i>) -> !s32i
+  cir.call @longjmp(%env, %0) : (!cir.ptr<!s32i>, !s32i) -> ()
+  cir.return
+}
+
 }

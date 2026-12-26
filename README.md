@@ -195,6 +195,11 @@ uv run wami torture <gcc>/gcc/testsuite/gcc.c-torture/execute --frontend=cir -j4
     --baseline results/torture/llvm.json
 ```
 
+Programs that call `setjmp` need `-l setjmp`, and `--cflags "-O0 -mllvm
+-wasm-enable-sjlj"` to include wasi-libc's `<setjmp.h>`. The jumps are
+WebAssembly exceptions of the legacy `try`/`catch` encoding, the same as in
+wasi-sdk's own objects, which Node runs without flags.
+
 `run_wasi.mjs` exits with the program's exit code, or with 134 and a
 `wasi-executor: trap: <reason>` line on stderr when it traps. `wami torture`
 writes `results/torture/<frontend>.json` and a summary next to it; with

@@ -131,7 +131,7 @@ def test_core_contract_pipeline_is_the_backend_half_of_the_cir_pipeline():
 
     assert pipelines.CIR_TO_WASMSTACK == (*pipelines.CIR_TO_CORE, *backend)
     assert pipelines.builtin_module(backend) == (
-        "builtin.module("
+        "builtin.module(lower-setjmp, "
         "erase-unreachable-blocks, lift-cf-to-scf, canonicalize, "
         "ub-poison-to-zero, expand-f128, expand-wide-ints, legalize-int-widths, "
         "scf-index-switch-to-if, func.func(wami-lower-frame), "
@@ -153,6 +153,7 @@ def test_cir_pipeline_is_the_documented_pass_sequence():
         "builtin.module("
         "cir-hoist-allocas, cir-flatten-cfg, cir-goto-solver, "
         "cir-fold-empty-branches, erase-unreachable-blocks, convert-cir-to-core, "
+        "lower-setjmp, "
         "erase-unreachable-blocks, lift-cf-to-scf, canonicalize, "
         "ub-poison-to-zero, expand-f128, expand-wide-ints, legalize-int-widths, "
         "scf-index-switch-to-if, func.func(wami-lower-frame), "

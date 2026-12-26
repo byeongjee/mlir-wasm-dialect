@@ -140,11 +140,16 @@ CORE_LEGALIZE_FOR_WASM = (
     "scf-index-switch-to-if",
 )
 
+# setjmp needs a function that can be entered in the middle, which only a flat
+# CFG can express; the lift then structures whatever comes out of it.
+LOWER_SETJMP = "lower-setjmp"
+
 LOWER_FRAME = _on_functions(("wami-lower-frame",))
 
 # The core contract (cf form) -> wasmstack. This is the backend half of the
 # ClangIR pipeline and can be run on hand-written contract-level modules.
 CORE_CONTRACT_TO_WASMSTACK = (
+    LOWER_SETJMP,
     *CORE_LIFT_TO_SCF,
     *CORE_LEGALIZE_FOR_WASM,
     LOWER_FRAME,

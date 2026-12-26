@@ -6,6 +6,7 @@ add_mlir_dialect_library(
   HoistFromScfIf.cpp
   LegalizeIntWidths.cpp
   LoopAccumulatorPromotion.cpp
+  LowerSetjmp.cpp
   ReassociateAdditions.cpp
   ReassociateReductions.cpp
   SimplifyRemainder.cpp
