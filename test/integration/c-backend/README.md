@@ -16,6 +16,12 @@ memory operations, or `wasmssa` directly) that goes through
 5. `wasm-validate` on the linked module
 6. `%run_wasi`: `node toolchain/wasi-executor/run_wasi.mjs`
 
+The `contract-*` tests start one level higher, from the cf-form core contract
+a C frontend produces, and replace step 1 with `%core_contract_pipeline`: the
+`CORE_CONTRACT_TO_WASMSTACK` pass sequence of `scripts/wami/pipelines.py`,
+which is the backend half of the ClangIR pipeline. Their expected output is
+what wasi-sdk clang prints for the same program.
+
 `%expect_exit N` asserts the exit status; a WebAssembly trap is reported as
 status 134.
 
