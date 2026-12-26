@@ -29,11 +29,10 @@
 // CHECK-LABEL: wasmstack.func @indirect
 // CHECK: wasmstack.local.get 0 : i32
 // CHECK-NEXT: wasmstack.local.set [[CALLEE:[0-9]+]] : i32
-// CHECK-NEXT: wasmstack.i32.const 7
-// CHECK-NEXT: wasmstack.local.set [[SEVEN:[0-9]+]] : i32
 // CHECK-NEXT: wasmstack.local.get 1 : i64
 // CHECK-NEXT: wasmstack.local.set [[WIDE:[0-9]+]] : i64
-// CHECK-NEXT: wasmstack.local.get [[SEVEN]] : i32
+// CHECK-NEXT: wasmstack.i32.const 7
+// CHECK-NEXT: wasmstack.local.tee {{[0-9]+}} : i32
 // CHECK-NEXT: wasmstack.local.get [[WIDE]] : i64
 // CHECK-NEXT: wasmstack.local.get [[CALLEE]] : i32
 // CHECK-NEXT: wasmstack.call_indirect @__indirect_function_table : (i32, i64) -> i32

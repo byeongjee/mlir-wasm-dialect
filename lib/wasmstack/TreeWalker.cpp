@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "wasmstack/TreeWalker.h"
+#include "WAMI/WAMIOps.h"
 #include "mlir/Dialect/WasmSSA/IR/WasmSSA.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/OpDefinition.h"
@@ -106,9 +107,15 @@ void TreeWalker::processOperation(Operation *op) {
   // Structured control-flow interface operands should be materialized from
   // locals rather than relying on long-lived stack values crossing region
   // boundaries.
+  //
+  // An indirect call and the continuation resumes take their callee or
+  // continuation as the first SSA operand but as the last value WebAssembly
+  // pops, so the emitter reorders their operands and needs all of them in
+  // locals.
   bool forceLocalOperands =
       isa<wasmssa::BlockOp, wasmssa::LoopOp, wasmssa::IfOp,
-          wasmssa::BlockReturnOp, wasmssa::BranchIfOp>(op);
+          wasmssa::BlockReturnOp, wasmssa::BranchIfOp, wami::CallIndirectOp,
+          wami::ResumeOp, wami::ResumeThrowOp>(op);
 
   // Process operands left-to-right so that after reordering:
   // - Left operand's definition ends up further from use (pushed first)

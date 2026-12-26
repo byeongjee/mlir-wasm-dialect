@@ -62,27 +62,13 @@ static LogicalResult analyzeStackification(wasmssa::FuncOp funcOp,
   allocateLocalsForBlockArgsOrdered(funcOp.getBody(), plan.needsLocal,
                                     plan.localOrder);
 
-  // Resume/resume_throw need deterministic operand rematerialization order
-  // during stackification (args..., cont). Force all operands local-backed so
-  // the emitter can materialize them explicitly via local.get. An indirect
-  // call has the same shape: its callee is the first SSA operand but the last
-  // value WebAssembly pops.
-  funcOp.walk([&](Operation *op) {
-    if (auto callIndirectOp = dyn_cast<wami::CallIndirectOp>(op)) {
-      for (Value operand : callIndirectOp->getOperands())
-        plan.requireLocal(operand);
-      return;
+  for (Operation *op : plan.emittedAtUse) {
+    if (plan.isLocal(op->getResult(0))) {
+      op->emitError("internal stackification error: a value emitted at its "
+                    "use also has a local");
+      return failure();
     }
-    if (auto resumeOp = dyn_cast<wami::ResumeOp>(op)) {
-      for (Value operand : resumeOp->getOperands())
-        plan.requireLocal(operand);
-      return;
-    }
-    if (auto resumeThrowOp = dyn_cast<wami::ResumeThrowOp>(op)) {
-      for (Value operand : resumeThrowOp->getOperands())
-        plan.requireLocal(operand);
-    }
-  });
+  }
 
   bool policyError = false;
 

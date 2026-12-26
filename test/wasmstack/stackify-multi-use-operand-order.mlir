@@ -58,3 +58,23 @@ wasmssa.func @repeated_constant_after_local_operand(%p_ref: !wasmssa<local ref t
   %r = wasmssa.call @take4(%q, %one, %one, %one) : (i32, i32, i32, i32) -> i32
   wasmssa.return %r : i32
 }
+
+// An indirect call reads every operand from a local because the callee, its
+// first operand, is pushed last. A constant argument therefore needs a local
+// that is written: emitting it at its use as well would leave the local the
+// call reads at zero.
+
+// CHECK-LABEL: wasmstack.func @indirect_call_with_constant_arguments
+// CHECK:         wasmstack.i32.const 7
+// CHECK-NEXT:    wasmstack.local.set [[SEVEN:[0-9]+]] : i32
+// CHECK:         wasmstack.local.get [[SEVEN]] : i32
+// CHECK-NEXT:    wasmstack.local.get [[SEVEN]] : i32
+// CHECK-NEXT:    wasmstack.local.get [[CALLEE:[0-9]+]] : i32
+// CHECK-NEXT:    wasmstack.call_indirect
+wasmssa.func @indirect_call_with_constant_arguments(%f_ref: !wasmssa<local ref to i32>) -> i32 {
+  %f = wasmssa.local_get %f_ref : ref to i32
+  %callee = wami.load %f : i32
+  %seven = wasmssa.const 7 : i32
+  %r = wami.call_indirect %callee(%callee, %seven, %seven) : (i32, i32, i32) -> i32
+  wasmssa.return %r : i32
+}
