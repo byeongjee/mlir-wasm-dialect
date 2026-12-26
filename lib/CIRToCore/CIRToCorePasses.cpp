@@ -14,6 +14,7 @@
 #include "CIRToCore/CIRToCorePasses.h"
 #include "CIRToCore/ConversionContext.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertArithmetic.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertAtomics.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertBitfields.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertBuiltins.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCalls.h"
@@ -57,6 +58,7 @@ static void populateCIRToCorePatterns(ConversionContext &context,
   populateCIRConvertMemoryPatterns(context, patterns);
   populateCIRConvertBitfieldsPatterns(context, patterns);
   populateCIRConvertInlineAsmPatterns(context, patterns);
+  populateCIRConvertAtomicsPatterns(context, patterns);
   populateCIRConvertIntegerBuiltinsPatterns(context, patterns);
   populateCIRConvertFloatBuiltinsPatterns(context, patterns);
   populateCIRConvertBuiltinsPatterns(context, patterns);

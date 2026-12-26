@@ -122,18 +122,6 @@ cir.func @vector_arithmetic(%p: !cir.ptr<!cir.vector<4 x !s32i>>) {
 
 // -----
 
-!s32i = !cir.int<s, 32>
-module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.func @atomic_load(%p: !cir.ptr<!s32i>) -> !s32i {
-// expected-error@+2 {{convert-cir-to-core: unsupported atomic load}}
-// expected-error@+1 {{failed to legalize operation 'cir.load'}}
-  %0 = cir.load atomic(seq_cst) %p : !cir.ptr<!s32i>, !s32i
-  cir.return %0 : !s32i
-}
-}
-
-// -----
-
 !u8i = !cir.int<u, 8>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
 cir.func @operation_without_a_pattern() -> !cir.ptr<!u8i> {
@@ -234,6 +222,17 @@ cir.func @long_double_maximum(%a: !f128, %b: !f128) {
 // expected-error@+2 {{convert-cir-to-core: unsupported 'cir.fmaximum' on '!cir.long_double<!cir.f128>'}}
 // expected-error@+1 {{failed to legalize operation 'cir.fmaximum'}}
   %0 = cir.fmaximum %a, %b : !f128
+  cir.return
+}
+}
+
+// -----
+
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @atomic_maximum_number(%p: !cir.ptr<!cir.float>, %v: !cir.float) {
+// expected-error@+2 {{convert-cir-to-core: unsupported atomic 'maximum_num' on '!cir.float'}}
+// expected-error@+1 {{failed to legalize operation 'cir.atomic.fetch'}}
+  %0 = cir.atomic.fetch maximum_num seq_cst syncscope(system) %p, %v : (!cir.ptr<!cir.float>, !cir.float) -> !cir.float
   cir.return
 }
 }
