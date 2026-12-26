@@ -22,6 +22,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertGlobals.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "CIRToCore/LabelAddresses.h"
+#include "CIRToCore/StaticInitialization.h"
 #include "WAMI/WAMIDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -115,6 +116,10 @@ public:
     config.allowPatternRollback = false;
     if (failed(applyPartialConversion(module, target, std::move(patterns),
                                       config))) {
+      signalPassFailure();
+      return;
+    }
+    if (failed(lowerStaticInitialization(context))) {
       signalPassFailure();
       return;
     }

@@ -28,16 +28,24 @@ struct GlobalOpLowering : CIRToCorePattern<cir::GlobalOp> {
   matchAndRewrite(cir::GlobalOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    if (op.getAliasee())
-      return unsupported(loc, "variable alias @" + op.getSymName());
+    if (op.getLinkage() == cir::GlobalLinkageKind::AppendingLinkage)
+      return eraseSymbolList(op, rewriter);
     if (!op.getCtorRegion().empty() || !op.getDtorRegion().empty())
       return unsupported(loc, "dynamic initializer of @" + op.getSymName());
+    if (op.getLinkage() == cir::GlobalLinkageKind::AvailableExternallyLinkage) {
+      createDeclaration(op, SymbolBinding::Global, rewriter);
+      rewriter.eraseOp(op);
+      return success();
+    }
     FailureOr<SymbolBinding> binding = convertLinkage(op.getLinkage(), loc);
     if (failed(binding))
       return failure();
 
     if (op.isDeclaration()) {
       createDeclaration(op, *binding, rewriter);
+    } else if (op.getAliasee()) {
+      if (failed(createAlias(op, *binding, rewriter)))
+        return failure();
     } else if (failed(createDefinition(op, *binding, rewriter))) {
       return failure();
     }
@@ -46,20 +54,56 @@ struct GlobalOpLowering : CIRToCorePattern<cir::GlobalOp> {
   }
 
 private:
+  LogicalResult eraseSymbolList(cir::GlobalOp op,
+                                ConversionPatternRewriter &rewriter) const;
+  LogicalResult createAlias(cir::GlobalOp op, SymbolBinding binding,
+                            OpBuilder &builder) const;
   void createDeclaration(cir::GlobalOp op, SymbolBinding binding,
                          OpBuilder &builder) const;
   LogicalResult createDefinition(cir::GlobalOp op, SymbolBinding binding,
                                  OpBuilder &builder) const;
 };
 
+/// The lists of `__attribute__((used))` symbols are not objects in memory; the
+/// conversion context has recorded what they say about other symbols.
+LogicalResult
+GlobalOpLowering::eraseSymbolList(cir::GlobalOp op,
+                                  ConversionPatternRewriter &rewriter) const {
+  StringRef name = op.getSymName();
+  if (name != "llvm.used" && name != "llvm.compiler.used")
+    return unsupported(op.getLoc(), "symbol list @" + name);
+  rewriter.eraseOp(op);
+  return success();
+}
+
+LogicalResult GlobalOpLowering::createAlias(cir::GlobalOp op,
+                                            SymbolBinding binding,
+                                            OpBuilder &builder) const {
+  Location loc = op.getLoc();
+  FailureOr<StringRef> target = context.resolveAlias(op.getSymName(), loc);
+  if (failed(target))
+    return failure();
+  if (!context.lookupGlobalType(*target))
+    return unsupported(loc, "variable alias @" + op.getSymName() + " of @" +
+                                *target + ", which is not a variable");
+  wami::GlobalOp::create(
+      builder, loc, op.getSymName(),
+      binding == SymbolBinding::Local ? builder.getStringAttr("private")
+                                      : StringAttr(),
+      binding == SymbolBinding::Weak, op.getConstant(), /*retain=*/false,
+      /*external=*/false, IntegerAttr(), IntegerAttr(), StringAttr(),
+      ArrayAttr(), FlatSymbolRefAttr::get(builder.getContext(), *target));
+  return success();
+}
+
 void GlobalOpLowering::createDeclaration(cir::GlobalOp op,
                                          SymbolBinding binding,
                                          OpBuilder &builder) const {
-  wami::GlobalOp::create(builder, op.getLoc(), op.getSymName(),
-                         builder.getStringAttr("private"),
-                         binding == SymbolBinding::Weak, op.getConstant(),
-                         /*retain=*/false, /*external=*/true, IntegerAttr(),
-                         IntegerAttr(), StringAttr(), ArrayAttr());
+  wami::GlobalOp::create(
+      builder, op.getLoc(), op.getSymName(), builder.getStringAttr("private"),
+      binding == SymbolBinding::Weak, op.getConstant(),
+      /*retain=*/false, /*external=*/true, IntegerAttr(), IntegerAttr(),
+      StringAttr(), ArrayAttr(), FlatSymbolRefAttr());
 }
 
 LogicalResult GlobalOpLowering::createDefinition(cir::GlobalOp op,
@@ -78,6 +122,7 @@ LogicalResult GlobalOpLowering::createDefinition(cir::GlobalOp op,
   properties.isPrivate = binding == SymbolBinding::Local;
   properties.isWeak = binding == SymbolBinding::Weak;
   properties.isConstant = op.getConstant();
+  properties.isRetained = context.isRetained(op.getSymName());
   createGlobalDefinition(builder, loc, properties, *initializer);
   return success();
 }

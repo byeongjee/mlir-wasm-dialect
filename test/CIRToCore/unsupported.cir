@@ -132,10 +132,21 @@ cir.func @operation_without_a_pattern(%a: !u32i) -> !u32i {
 
 !s32i = !cir.int<s, 32>
 module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
-cir.global external @target = #cir.int<1> : !s32i
-// expected-error@+2 {{convert-cir-to-core: unsupported variable alias @alias}}
+// expected-error@+2 {{convert-cir-to-core: unsupported cyclic alias @alias}}
 // expected-error@+1 {{failed to legalize operation 'cir.global'}}
-cir.global external @alias alias(@target) : !s32i
+cir.global external @alias alias(@alias) : !s32i
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+cir.func @original(%a: !s32i) {
+  cir.return
+}
+// expected-error@+2 {{convert-cir-to-core: unsupported function alias @alias of @original, which has a different wasm signature}}
+// expected-error@+1 {{failed to legalize operation 'cir.func'}}
+cir.func @alias() alias(@original)
 }
 
 // -----
@@ -145,7 +156,25 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_s
 cir.func @original() {
   cir.return
 }
-// expected-error@+2 {{convert-cir-to-core: unsupported function alias @alias}}
-// expected-error@+1 {{failed to legalize operation 'cir.func'}}
-cir.func @alias() alias(@original)
+// expected-error@+2 {{convert-cir-to-core: unsupported variable alias @alias of @original, which is not a variable}}
+// expected-error@+1 {{failed to legalize operation 'cir.global'}}
+cir.global external @alias alias(@original) : !s32i
+}
+
+// -----
+
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+2 {{convert-cir-to-core: unsupported symbol list @llvm.unknown}}
+// expected-error@+1 {{failed to legalize operation 'cir.global'}}
+cir.global "private" appending @llvm.unknown = #cir.zero : !cir.array<!cir.ptr<!cir.void> x 1>
+}
+
+// -----
+
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<!cir.ptr<!cir.void> = #cir.ptr_spec<size = 32, abi = 32, preferred = 32, index = 32>>} {
+// expected-error@+1 {{convert-cir-to-core: unsupported constructor or destructor @constructor with parameters}}
+cir.func @constructor(%a: !s32i) global_ctor {
+  cir.return
+}
 }

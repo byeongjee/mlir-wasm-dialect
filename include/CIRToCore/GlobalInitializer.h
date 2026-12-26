@@ -62,6 +62,7 @@ struct GlobalProperties {
   bool isPrivate = false;
   bool isWeak = false;
   bool isConstant = false;
+  bool isRetained = false;
 };
 
 /// Creates the wami.global that defines an object with the given contents at

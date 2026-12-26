@@ -565,12 +565,25 @@ SmallVector<RelocationAttr> GlobalOp::getRelocationList() {
   return relocations;
 }
 
+static bool describesObject(GlobalOp global) {
+  return global.getSize() || global.getAlignment() || global.getInitializer() ||
+         global.getRelocations() || global.getRetain();
+}
+
 static LogicalResult verifyGlobalDeclaration(GlobalOp global) {
-  if (global.getSize() || global.getAlignment() || global.getInitializer() ||
-      global.getRelocations() || global.getRetain())
+  if (describesObject(global))
     return global.emitOpError(
         "external declaration must not have size, alignment, initializer, "
         "relocations or retain");
+  return success();
+}
+
+static LogicalResult verifyGlobalAlias(GlobalOp global) {
+  if (global.isDeclaration())
+    return global.emitOpError("alias must not be external");
+  if (describesObject(global))
+    return global.emitOpError("alias must not have size, alignment, "
+                              "initializer, relocations or retain");
   return success();
 }
 
@@ -610,6 +623,8 @@ LogicalResult GlobalOp::verify() {
     return emitOpError("visibility must be public or private");
   if (getWeak() && isPrivate() && !isDeclaration())
     return emitOpError("private (local) definition cannot have weak binding");
+  if (isAlias())
+    return verifyGlobalAlias(*this);
   return isDeclaration() ? verifyGlobalDeclaration(*this)
                          : verifyGlobalDefinition(*this);
 }
@@ -634,7 +649,20 @@ static LogicalResult verifyRelocationTarget(GlobalOp global,
   llvm_unreachable("unknown relocation kind");
 }
 
+static LogicalResult verifyAliasTarget(GlobalOp alias,
+                                       SymbolTableCollection &symbolTable) {
+  auto target = symbolTable.lookupNearestSymbolFrom<GlobalOp>(
+      alias, alias.getAliaseeAttr());
+  if (!target || target.isDeclaration() || target.isAlias())
+    return alias.emitOpError("alias target ")
+           << alias.getAliaseeAttr()
+           << " does not reference the definition of a wami.global";
+  return success();
+}
+
 LogicalResult GlobalOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  if (isAlias())
+    return verifyAliasTarget(*this, symbolTable);
   for (RelocationAttr relocation : getRelocationList()) {
     Operation *symbol = symbolTable.lookupNearestSymbolFrom(
         getOperation(), relocation.getSymbol());

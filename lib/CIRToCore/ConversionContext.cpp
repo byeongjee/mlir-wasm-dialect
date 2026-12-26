@@ -15,6 +15,8 @@
 
 namespace mlir::cirtocore {
 
+constexpr StringLiteral linkerRetainedListName = "llvm.used";
+
 /// wasi-libc's startup code calls `__main_void`. Clang's mangler already
 /// renames the two-parameter `main`; the parameterless one is left to the
 /// backend.
@@ -29,8 +31,29 @@ ConversionContext::ConversionContext(ModuleOp module)
     if (auto function = dyn_cast<cir::FuncOp>(op))
       recordFunction(function);
     else if (auto global = dyn_cast<cir::GlobalOp>(op))
-      globalTypes[global.getSymName()] = global.getSymType();
+      recordGlobal(global);
   }
+  if (auto list = module.lookupSymbol<cir::GlobalOp>(linkerRetainedListName))
+    recordRetainedSymbols(list);
+}
+
+void ConversionContext::recordGlobal(cir::GlobalOp global) {
+  StringRef name = global.getSymName();
+  globalTypes[name] = global.getSymType();
+  if (std::optional<StringRef> aliasee = global.getAliasee())
+    aliasees[name] = *aliasee;
+}
+
+void ConversionContext::recordRetainedSymbol(StringRef name) {
+  while (retainedSymbols.insert(name).second && aliasees.contains(name))
+    name = aliasees.lookup(name);
+}
+
+void ConversionContext::recordRetainedSymbols(cir::GlobalOp list) {
+  auto symbols = cast<cir::ConstArrayAttr>(*list.getInitialValue());
+  for (Attribute symbol : cast<ArrayAttr>(symbols.getElts()))
+    recordRetainedSymbol(
+        cast<cir::GlobalViewAttr>(symbol).getSymbol().getValue());
 }
 
 void ConversionContext::recordFunction(cir::FuncOp function) {
@@ -44,6 +67,13 @@ void ConversionContext::recordFunction(cir::FuncOp function) {
   symbol.coreName =
       isParameterlessMain(name, type) ? "__main_void" : name.str();
   sourceNamesByCoreName[symbol.coreName] = name.str();
+
+  if (std::optional<StringRef> aliasee = function.getAliasee())
+    aliasees[name] = *aliasee;
+  if (std::optional<uint32_t> priority = function.getGlobalCtorPriority())
+    constructors.push_back({symbol.coreName, *priority});
+  if (std::optional<uint32_t> priority = function.getGlobalDtorPriority())
+    destructors.push_back({symbol.coreName, *priority});
 }
 
 const FunctionSymbol *
@@ -73,6 +103,19 @@ ConversionContext::lowerSignature(const FunctionSymbol &function,
 
 Type ConversionContext::lookupGlobalType(StringRef sourceName) const {
   return globalTypes.lookup(sourceName);
+}
+
+FailureOr<StringRef> ConversionContext::resolveAlias(StringRef sourceName,
+                                                     Location loc) const {
+  llvm::StringSet<> visited;
+  StringRef name = sourceName;
+  for (auto alias = aliasees.find(name); alias != aliasees.end();
+       alias = aliasees.find(name)) {
+    if (!visited.insert(name).second)
+      return unsupported(loc, "cyclic alias @" + sourceName);
+    name = alias->second;
+  }
+  return name;
 }
 
 FailureOr<Type> ConversionContext::convertType(Type type, Location loc) const {

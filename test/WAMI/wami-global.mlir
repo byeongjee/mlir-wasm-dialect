@@ -44,6 +44,15 @@ wami.global private @stdout external
 // CHECK: wami.global private weak constant @optional_table external
 wami.global private weak constant @optional_table external
 
+// CHECK: wami.global @counter_alias alias @zero_initialized
+wami.global @counter_alias alias @zero_initialized
+
+// CHECK: wami.global weak constant @weak_alias alias @greeting
+wami.global weak constant @weak_alias alias @greeting
+
+// CHECK: wami.global private @local_alias alias @kept
+wami.global private @local_alias alias @kept
+
 func.func @callback() {
   return
 }
@@ -54,4 +63,11 @@ func.func @keep_declarations_alive() -> (i32, i32) {
   %stdout = wami.symbol_address @stdout : i32
   %table = wami.symbol_address @optional_table : i32
   return %stdout, %table : i32, i32
+}
+
+// CHECK-LABEL: func.func @address_of_alias
+func.func @address_of_alias() -> i32 {
+  // CHECK: wami.symbol_address @counter_alias : i32
+  %address = wami.symbol_address @counter_alias : i32
+  return %address : i32
 }

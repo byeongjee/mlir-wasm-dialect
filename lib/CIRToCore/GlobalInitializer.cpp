@@ -338,13 +338,13 @@ void createGlobalDefinition(OpBuilder &builder, Location loc,
   wami::GlobalOp::create(
       builder, loc, properties.name,
       properties.isPrivate ? builder.getStringAttr("private") : StringAttr(),
-      properties.isWeak, properties.isConstant, /*retain=*/false,
+      properties.isWeak, properties.isConstant, properties.isRetained,
       /*external=*/false, builder.getI64IntegerAttr(initializer.bytes.size()),
       builder.getI64IntegerAttr(properties.alignment),
       isZero ? StringAttr() : builder.getStringAttr(initializer.bytes),
-      initializer.relocations.empty()
-          ? ArrayAttr()
-          : createRelocations(builder, initializer));
+      initializer.relocations.empty() ? ArrayAttr()
+                                      : createRelocations(builder, initializer),
+      /*aliasee=*/FlatSymbolRefAttr());
 }
 
 } // namespace mlir::cirtocore

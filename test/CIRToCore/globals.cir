@@ -47,4 +47,35 @@ cir.global "private" constant external @constant_declaration : !rec_S
 // CHECK: wami.global private weak @weak_declaration external
 cir.global "private" extern_weak @weak_declaration : !s32i
 
+// CHECK: wami.global private constant @inline_copy external
+cir.global constant available_externally @inline_copy = #cir.int<1> : !s32i
+
+// CHECK: wami.global private @thread_local_variable size 4 align 4 initializer "\05\00\00\00"
+cir.global "private" internal tls_model = tls_dyn @thread_local_variable = #cir.int<5> : !s32i align(4)
+
+// CHECK: wami.global @in_a_section size 4 align 4 initializer "\07\00\00\00"
+cir.global external @in_a_section = #cir.int<7> : !s32i align(4) section("mysection")
+
+// `__attribute__((used))` symbols survive linking; the list itself is no object.
+// CHECK: wami.global private retain @used_variable size 4 align 4
+cir.global "private" internal @used_variable = #cir.int<0> : !s32i align(4)
+
+// CHECK: wami.global private retain @target_of_used_alias size 4 align 4
+cir.global "private" internal @target_of_used_alias = #cir.int<0> : !s32i align(4)
+
+// CHECK: wami.global @used_alias alias @target_of_used_alias
+cir.global external @used_alias alias(@target_of_used_alias) : !s32i
+
+// CHECK: wami.global private @used_by_the_compiler_only size 4 align 4
+cir.global "private" internal @used_by_the_compiler_only = #cir.int<0> : !s32i align(4)
+
+// CHECK-NOT: @llvm.
+cir.global "private" appending @llvm.used = #cir.const_array<[#cir.global_view<@used_variable> : !cir.ptr<!cir.void>, #cir.global_view<@used_function> : !cir.ptr<!cir.void>, #cir.global_view<@used_alias> : !cir.ptr<!cir.void>]> : !cir.array<!cir.ptr<!cir.void> x 3> section("llvm.metadata")
+cir.global "private" appending @llvm.compiler.used = #cir.const_array<[#cir.global_view<@used_by_the_compiler_only> : !cir.ptr<!cir.void>]> : !cir.array<!cir.ptr<!cir.void> x 1> section("llvm.metadata")
+
+// CHECK: func.func private @used_function() attributes {wasm.retain} {
+cir.func internal private @used_function() {
+  cir.return
+}
+
 }
