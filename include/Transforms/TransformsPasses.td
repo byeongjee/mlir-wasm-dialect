@@ -174,9 +174,9 @@ def UbPoisonToZero : Pass<"ub-poison-to-zero", "ModuleOp"> {
 }
 
 def ScfIndexSwitchToIf : Pass<"scf-index-switch-to-if", "ModuleOp"> {
-  let summary = "Lower scf.index_switch to a chain of nested scf.if";
+  let summary = "Lower scf.index_switch to nested scf.if";
   let description = [{
-    Rewrites
+    Rewrites a switch with few cases
       %r = scf.index_switch %flag -> T case 3 { A } case 7 { B } default { D }
     into
       %r = scf.if (%flag == 3) -> T { A } else {
@@ -185,6 +185,15 @@ def ScfIndexSwitchToIf : Pass<"scf-index-switch-to-if", "ModuleOp"> {
            }
     Cases are tested in their textual order and the default region is the
     innermost else. A switch without cases is replaced by its default region.
+
+    A switch with more than 8 cases becomes a binary search, whose nesting
+    depth is logarithmic, if its flag has the form described below. For
+    consecutive case values, a range check guards the search:
+      %r = scf.if (%x - first <=u last - first) -> T { search } else { D }
+    Otherwise the search ends with equality tests and also yields whether they
+    failed:
+      %n, %missed = search
+      %r = scf.if %missed -> T { D } else { scf.yield %n }
 
     When the flag is `arith.index_castui %x : iN to index` with N <= 64 (the
     form lift-cf-to-scf produces), the comparisons are done on %x in iN, so no

@@ -259,3 +259,329 @@ func.func @flag_defined_in_dropped_region(%x: i8, %y: i32) {
   }
   return
 }
+
+//===----------------------------------------------------------------------===//
+// Many cases: binary search
+//===----------------------------------------------------------------------===//
+
+// The range check leaves one possible case at every leaf, so the leaves need no
+// comparison of their own.
+// CHECK-LABEL: func.func @consecutive_cases
+// CHECK-SAME:      (%[[X:.*]]: i32, %[[A:.*]]: i32)
+// CHECK:         %[[FIRST:.*]] = arith.constant 3 : i32
+// CHECK:         %[[DISTANCE:.*]] = arith.subi %[[X]], %[[FIRST]] : i32
+// CHECK:         %[[LAST:.*]] = arith.constant 8 : i32
+// CHECK:         %[[IN_RANGE:.*]] = arith.cmpi ule, %[[DISTANCE]], %[[LAST]] : i32
+// CHECK:         %[[R:.*]] = scf.if %[[IN_RANGE]] -> (i32) {
+// CHECK:           %[[SEVEN:.*]] = arith.constant 7 : i32
+// CHECK:           %[[BELOW_7:.*]] = arith.cmpi ult, %[[X]], %[[SEVEN]] : i32
+// CHECK:           %[[FOUND:.*]] = scf.if %[[BELOW_7]] -> (i32) {
+// CHECK:             %[[FIVE:.*]] = arith.constant 5 : i32
+// CHECK:             %[[BELOW_5:.*]] = arith.cmpi ult, %[[X]], %[[FIVE]] : i32
+// CHECK:             scf.if %[[BELOW_5]] -> (i32) {
+// CHECK:               %[[FOUR:.*]] = arith.constant 4 : i32
+// CHECK:               %[[BELOW_4:.*]] = arith.cmpi ult, %[[X]], %[[FOUR]] : i32
+// CHECK:               scf.if %[[BELOW_4]] -> (i32) {
+// CHECK-NEXT:            %[[C103:.*]] = arith.constant 103 : i32
+// CHECK-NEXT:            scf.yield %[[C103]] : i32
+// CHECK-NEXT:          } else {
+// CHECK-NEXT:            %[[C104:.*]] = arith.constant 104 : i32
+// CHECK-NEXT:            scf.yield %[[C104]] : i32
+// CHECK-NEXT:          }
+// CHECK-NOT:       arith.cmpi eq
+// CHECK:           scf.yield %[[FOUND]] : i32
+// CHECK-NEXT:    } else {
+// CHECK-NEXT:      scf.yield %[[A]] : i32
+// CHECK-NEXT:    }
+// CHECK-NEXT:    return %[[R]] : i32
+func.func @consecutive_cases(%x: i32, %a: i32) -> i32 {
+  %flag = arith.index_castui %x : i32 to index
+  %r = scf.index_switch %flag -> i32
+  case 11 {
+    %c = arith.constant 111 : i32
+    scf.yield %c : i32
+  }
+  case 3 {
+    %c = arith.constant 103 : i32
+    scf.yield %c : i32
+  }
+  case 4 {
+    %c = arith.constant 104 : i32
+    scf.yield %c : i32
+  }
+  case 5 {
+    %c = arith.constant 105 : i32
+    scf.yield %c : i32
+  }
+  case 6 {
+    %c = arith.constant 106 : i32
+    scf.yield %c : i32
+  }
+  case 7 {
+    %c = arith.constant 107 : i32
+    scf.yield %c : i32
+  }
+  case 8 {
+    %c = arith.constant 108 : i32
+    scf.yield %c : i32
+  }
+  case 9 {
+    %c = arith.constant 109 : i32
+    scf.yield %c : i32
+  }
+  case 10 {
+    %c = arith.constant 110 : i32
+    scf.yield %c : i32
+  }
+  default {
+    scf.yield %a : i32
+  }
+  return %r : i32
+}
+
+// CHECK-LABEL: func.func @consecutive_cases_from_zero
+// CHECK-SAME:      (%[[X:.*]]: i4)
+// CHECK-NOT:     arith.subi
+// CHECK:         %[[LAST:.*]] = arith.constant -7 : i4
+// CHECK:         arith.cmpi ule, %[[X]], %[[LAST]] : i4
+// CHECK-NOT:     arith.cmpi eq
+// CHECK:         return
+func.func @consecutive_cases_from_zero(%x: i4) {
+  %flag = arith.index_castui %x : i4 to index
+  scf.index_switch %flag
+  case 0 {
+    %c = arith.constant 0 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 1 {
+    %c = arith.constant 1 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 2 {
+    %c = arith.constant 2 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 3 {
+    %c = arith.constant 3 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 4 {
+    %c = arith.constant 4 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 5 {
+    %c = arith.constant 5 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 6 {
+    %c = arith.constant 6 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 7 {
+    %c = arith.constant 7 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 8 {
+    %c = arith.constant 8 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 9 {
+    %c = arith.constant 9 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  default {
+  }
+  return
+}
+
+// Case values are ordered as unsigned numbers, so -1 comes last. The default
+// region exists once and runs if the search has missed.
+// CHECK-LABEL: func.func @sparse_cases
+// CHECK-SAME:      (%[[X:.*]]: i64, %[[A:.*]]: i32)
+// CHECK:         %[[HIT:.*]] = arith.constant false
+// CHECK:         %[[NO_RESULT:.*]] = arith.constant 0 : i32
+// CHECK:         %[[MISS:.*]] = arith.constant true
+// CHECK:         %[[MIDDLE:.*]] = arith.constant 40 : i64
+// CHECK:         %[[BELOW:.*]] = arith.cmpi ult, %[[X]], %[[MIDDLE]] : i64
+// CHECK:         %[[SEARCH:.*]]:2 = scf.if %[[BELOW]] -> (i32, i1) {
+// CHECK:           %[[ZERO:.*]] = arith.constant 0 : i64
+// CHECK:           %[[IS_ZERO:.*]] = arith.cmpi eq, %[[X]], %[[ZERO]] : i64
+// CHECK:           scf.if %[[IS_ZERO]] -> (i32, i1) {
+// CHECK-NEXT:        %[[C100:.*]] = arith.constant 100 : i32
+// CHECK-NEXT:        scf.yield %[[C100]], %[[HIT]] : i32, i1
+// CHECK-NEXT:      } else {
+// CHECK-NEXT:        scf.yield %[[NO_RESULT]], %[[MISS]] : i32, i1
+// CHECK-NEXT:      }
+// CHECK:         %[[ALL_ONES:.*]] = arith.constant -1 : i64
+// CHECK:         arith.cmpi ult, %[[X]], %[[ALL_ONES]] : i64
+// CHECK:         %[[R:.*]] = scf.if %[[SEARCH]]#1 -> (i32) {
+// CHECK-NEXT:      func.call @side_effect(%[[A]])
+// CHECK-NEXT:      scf.yield %[[A]] : i32
+// CHECK-NEXT:    } else {
+// CHECK-NEXT:      scf.yield %[[SEARCH]]#0 : i32
+// CHECK-NEXT:    }
+// CHECK-NEXT:    return %[[R]] : i32
+func.func @sparse_cases(%x: i64, %a: i32) -> i32 {
+  %flag = arith.index_castui %x : i64 to index
+  %r = scf.index_switch %flag -> i32
+  case -1 {
+    %c = arith.constant 99 : i32
+    scf.yield %c : i32
+  }
+  case 80 {
+    %c = arith.constant 180 : i32
+    scf.yield %c : i32
+  }
+  case 0 {
+    %c = arith.constant 100 : i32
+    scf.yield %c : i32
+  }
+  case 10 {
+    %c = arith.constant 110 : i32
+    scf.yield %c : i32
+  }
+  case 20 {
+    %c = arith.constant 120 : i32
+    scf.yield %c : i32
+  }
+  case 30 {
+    %c = arith.constant 130 : i32
+    scf.yield %c : i32
+  }
+  case 40 {
+    %c = arith.constant 140 : i32
+    scf.yield %c : i32
+  }
+  case 50 {
+    %c = arith.constant 150 : i32
+    scf.yield %c : i32
+  }
+  case 60 {
+    %c = arith.constant 160 : i32
+    scf.yield %c : i32
+  }
+  default {
+    func.call @side_effect(%a) : (i32) -> ()
+    scf.yield %a : i32
+  }
+  return %r : i32
+}
+
+// CHECK-LABEL: func.func @sparse_cases_without_results
+// CHECK:         %[[MISSED:.*]] = scf.if %{{.*}} -> (i1) {
+// CHECK:         scf.if %[[MISSED]] {
+// CHECK-NEXT:      func.call @side_effect
+// CHECK-NEXT:    }
+// CHECK-NEXT:    return
+func.func @sparse_cases_without_results(%x: i32, %a: i32) {
+  %flag = arith.index_castui %x : i32 to index
+  scf.index_switch %flag
+  case 0 {
+    %c = arith.constant 0 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 2 {
+    %c = arith.constant 2 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 4 {
+    %c = arith.constant 4 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 6 {
+    %c = arith.constant 6 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 8 {
+    %c = arith.constant 8 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 10 {
+    %c = arith.constant 10 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 12 {
+    %c = arith.constant 12 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 14 {
+    %c = arith.constant 14 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  case 16 {
+    %c = arith.constant 16 : i32
+    func.call @side_effect(%c) : (i32) -> ()
+    scf.yield
+  }
+  default {
+    func.call @side_effect(%a) : (i32) -> ()
+  }
+  return
+}
+
+// The width of an index is unknown, and with it the order of these cases.
+// CHECK-LABEL: func.func @many_index_cases
+// CHECK-NOT:     arith.cmpi ult
+// CHECK-NOT:     arith.cmpi ule
+// CHECK:         return
+func.func @many_index_cases(%flag: index, %a: i32) -> i32 {
+  %r = scf.index_switch %flag -> i32
+  case 0 {
+    %c = arith.constant 100 : i32
+    scf.yield %c : i32
+  }
+  case 1 {
+    %c = arith.constant 101 : i32
+    scf.yield %c : i32
+  }
+  case 2 {
+    %c = arith.constant 102 : i32
+    scf.yield %c : i32
+  }
+  case 3 {
+    %c = arith.constant 103 : i32
+    scf.yield %c : i32
+  }
+  case 4 {
+    %c = arith.constant 104 : i32
+    scf.yield %c : i32
+  }
+  case 5 {
+    %c = arith.constant 105 : i32
+    scf.yield %c : i32
+  }
+  case 6 {
+    %c = arith.constant 106 : i32
+    scf.yield %c : i32
+  }
+  case 7 {
+    %c = arith.constant 107 : i32
+    scf.yield %c : i32
+  }
+  case 8 {
+    %c = arith.constant 108 : i32
+    scf.yield %c : i32
+  }
+  default {
+    scf.yield %a : i32
+  }
+  return %r : i32
+}

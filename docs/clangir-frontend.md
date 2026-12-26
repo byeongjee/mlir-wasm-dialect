@@ -48,7 +48,8 @@ Legalization to what WebAssembly supports (`lib/Transforms`):
 11. `expand-wide-ints`: expands integers of 65 to 128 bits to two `i64`.
 12. `legalize-int-widths`: rewrites the remaining integers of unusual widths to
     `i32` or `i64`.
-13. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`.
+13. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`,
+    as a binary search if it has many cases.
 14. `wami-lower-frame`: lowers stack allocations to stack pointer arithmetic.
 
 WAMI backend:
