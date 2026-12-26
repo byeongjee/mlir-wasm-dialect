@@ -111,7 +111,7 @@ def WasmStack_TagImportOp : WasmStack_Op<"import_tag", [SymbolName, Symbol]> {
 def WasmStack_DataObjectOp : WasmStack_Op<"data_object", [SymbolName, Symbol]> {
   let summary = "Linker-placed data object with its own symbol and segment";
   let description = [{
-    Defines a data symbol backed by its own data segment. The linker chooses
+    Defines a data symbol in a data segment. The linker chooses
     the address; code and other data objects refer to it only through
     relocations (`wasmstack.data_address`, `#wasmstack.address_reloc`).
 
@@ -119,9 +119,14 @@ def WasmStack_DataObjectOp : WasmStack_Op<"data_object", [SymbolName, Symbol]> {
     unless `local` (C `static`) or `weak` is given. `retain` keeps the segment
     alive when the linker garbage-collects unreferenced data.
 
+    Objects with the same `section` share one segment of that name, which the
+    linker keeps or drops as a whole.
+
     ```mlir
     wasmstack.data_object @counter size = 4 align = 4
     wasmstack.data_object @greeting local constant size = 6 align = 1 "hello\00"
+    wasmstack.data_object @entry local retain size = 4 align = 4
+        section = "registry" "\01\00\00\00"
     wasmstack.data_object @table size = 8 align = 4 "\00\00\00\00\00\00\00\00"
         relocations [#wasmstack.function_reloc<offset = 0, symbol = @callback>,
                      #wasmstack.address_reloc<offset = 4, symbol = @greeting, addend = 2>]
@@ -136,14 +141,15 @@ def WasmStack_DataObjectOp : WasmStack_Op<"data_object", [SymbolName, Symbol]> {
     UnitAttr:$retain,
     I64Attr:$size,
     I64Attr:$alignment,
+    OptionalAttr<StrAttr>:$section,
     OptionalAttr<StrAttr>:$data,
     OptionalAttr<ArrayAttr>:$relocations
   );
 
   let assemblyFormat = [{
     $sym_name (`local` $local^)? (`weak` $weak^)? (`constant` $constant^)?
-    (`retain` $retain^)? `size` `=` $size `align` `=` $alignment ($data^)?
-    (`relocations` $relocations^)? attr-dict
+    (`retain` $retain^)? `size` `=` $size `align` `=` $alignment
+    (`section` `=` $section^)? ($data^)? (`relocations` $relocations^)? attr-dict
   }];
 
   let hasVerifier = 1;

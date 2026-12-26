@@ -179,5 +179,7 @@ The other two, `20210505-1` and `pr56982`, need `setjmp` and `longjmp`.
 - Atomic operations are lowered to plain memory accesses, because the modules
   are single-threaded.
 - Inline assembly is supported only with an empty template.
+- `__attribute__((section))` is ignored on functions, as in LLVM, and rejected
+  on variables for `.init_array` and `.fini_array`.
 - Other unsupported constructs stop `convert-cir-to-core` with an error that
   names them.

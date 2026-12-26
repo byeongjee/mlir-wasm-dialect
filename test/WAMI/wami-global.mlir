@@ -38,6 +38,12 @@ wami.global @self_reference size 4 align 4 initializer "\00\00\00\00"
 wami.global @imported_function_pointer size 4 align 4 initializer "\00\00\00\00"
     relocations [#wami.relocation<offset = 0, kind = function, symbol = @imported>]
 
+// CHECK: wami.global private retain @entry size 4 align 4 section "registry" initializer "\01\00\00\00"
+wami.global private retain @entry size 4 align 4 section "registry" initializer "\01\00\00\00"
+
+// CHECK: wami.global @zero_entry size 4 align 4 section "registry"
+wami.global @zero_entry size 4 align 4 section "registry"
+
 // CHECK: wami.global private @stdout external
 wami.global private @stdout external
 

@@ -35,12 +35,12 @@ wami.global @public_declaration external
 
 // -----
 
-// expected-error @+1 {{'wami.global' op external declaration must not have size, alignment, initializer, relocations or retain}}
+// expected-error @+1 {{'wami.global' op external declaration must not have size, alignment, section, initializer, relocations or retain}}
 wami.global private @sized_declaration external size 4 align 4
 
 // -----
 
-// expected-error @+1 {{'wami.global' op external declaration must not have size, alignment, initializer, relocations or retain}}
+// expected-error @+1 {{'wami.global' op external declaration must not have size, alignment, section, initializer, relocations or retain}}
 wami.global private retain @retained_declaration external
 
 // -----
@@ -146,7 +146,7 @@ wami.global @duplicate size 4 align 4
 // -----
 
 wami.global @target size 4 align 4
-// expected-error @+1 {{'wami.global' op alias must not have size, alignment, initializer, relocations or retain}}
+// expected-error @+1 {{'wami.global' op alias must not have size, alignment, section, initializer, relocations or retain}}
 wami.global @sized_alias alias @target size 4 align 4
 
 // -----
@@ -172,3 +172,13 @@ wami.global @target size 4 align 4
 wami.global @alias alias @target
 // expected-error @+1 {{'wami.global' op alias target @alias does not reference the definition of a wami.global}}
 wami.global @alias_of_alias alias @alias
+
+// -----
+
+// expected-error @+1 {{'wami.global' op section name must not be empty}}
+wami.global @unnamed_section size 4 align 4 section ""
+
+// -----
+
+// expected-error @+1 {{'wami.global' op external declaration must not have size, alignment, section, initializer, relocations or retain}}
+wami.global private @declaration_in_section external section "table"

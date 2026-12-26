@@ -59,6 +59,7 @@ serializeInitializer(ConversionContext &context, Attribute value,
 struct GlobalProperties {
   std::string name;
   uint64_t alignment = 1;
+  std::string section;
   bool isPrivate = false;
   bool isWeak = false;
   bool isConstant = false;

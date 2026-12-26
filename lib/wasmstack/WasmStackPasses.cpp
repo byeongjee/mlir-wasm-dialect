@@ -291,8 +291,8 @@ static void lowerGlobal(wami::GlobalOp globalOp, OpBuilder &builder) {
   wasmstack::DataObjectOp::create(
       builder, loc, globalOp.getSymName(), isLocal, globalOp.getWeak(),
       globalOp.getConstant(), globalOp.getRetain(), *globalOp.getSize(),
-      *globalOp.getAlignment(), globalOp.getInitializerAttr(),
-      lowerRelocations(globalOp, builder));
+      *globalOp.getAlignment(), globalOp.getSectionAttr(),
+      globalOp.getInitializerAttr(), lowerRelocations(globalOp, builder));
 }
 
 static LogicalResult lowerFuncImport(wasmssa::FuncImportOp importOp,

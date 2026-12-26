@@ -8,6 +8,7 @@
 
 #include "Target/WasmStack/WasmBinaryEmitter.h"
 #include "Target/WasmStack/BinaryWriter.h"
+#include "Target/WasmStack/DataSegments.h"
 #include "Target/WasmStack/IndexSpace.h"
 #include "Target/WasmStack/OpcodeEmitter.h"
 #include "Target/WasmStack/RelocationTracker.h"
@@ -84,61 +85,7 @@ static LogicalResult emitTypeSection(BinaryWriter &output,
   return success();
 }
 
-namespace {
-
-/// One entry of the Data section together with its linking metadata.
-struct DataSegment {
-  Operation *op = nullptr;
-  std::string name;
-  uint32_t p2align = 0;
-  uint32_t flags = 0;
-  uint32_t virtualAddress = 0;
-  uint32_t size = 0;
-};
-
-} // namespace
-
 static constexpr uint64_t wasmPageSize = 65536;
-
-/// The linker merges segments by name prefix and zero-fills every segment
-/// named `.bss*` regardless of its bytes, so the prefix must follow the
-/// content rather than the declaration.
-static std::string segmentNameFor(DataObjectOp objectOp) {
-  StringRef prefix = objectOp.isZeroInitialized() ? ".bss."
-                     : objectOp.getConstant()     ? ".rodata."
-                                                  : ".data.";
-  return (prefix + objectOp.getSymName()).str();
-}
-
-/// Collects the data segments in Data-section order. Linker-placed objects
-/// get a running aligned address so the object file is self-consistent; the
-/// linker ignores it.
-static SmallVector<DataSegment> collectDataSegments(Operation *moduleOp) {
-  SmallVector<DataSegment> segments;
-  uint64_t nextFreeAddress = 0;
-  for (Operation &op : moduleOp->getRegion(0).front()) {
-    DataSegment segment;
-    segment.op = &op;
-    if (auto dataOp = dyn_cast<DataOp>(op)) {
-      segment.name = (".data." + llvm::Twine(segments.size())).str();
-      segment.virtualAddress = dataOp.getOffset();
-      segment.size = dataOp.getData().size();
-    } else if (auto objectOp = dyn_cast<DataObjectOp>(op)) {
-      segment.name = segmentNameFor(objectOp);
-      segment.p2align = llvm::Log2_64(objectOp.getAlignment());
-      segment.flags = objectOp.getRetain() ? wc::WASM_SEGMENT_FLAG_RETAIN : 0;
-      segment.virtualAddress =
-          llvm::alignTo(nextFreeAddress, objectOp.getAlignment());
-      segment.size = objectOp.getSize();
-    } else {
-      continue;
-    }
-    nextFreeAddress = std::max<uint64_t>(
-        nextFreeAddress, uint64_t(segment.virtualAddress) + segment.size);
-    segments.push_back(std::move(segment));
-  }
-  return segments;
-}
 
 static uint64_t pagesCovering(ArrayRef<DataSegment> segments) {
   uint64_t dataEnd = 0;
@@ -583,6 +530,29 @@ static LogicalResult recordDataRelocations(DataObjectOp objectOp,
   return success();
 }
 
+static LogicalResult emitPlacedObjects(BinaryWriter &section,
+                                       const DataSegment &segment,
+                                       IndexSpace &indexSpace,
+                                       RelocationTracker *tracker) {
+  uint32_t segmentStart = section.offset();
+  for (const PlacedDataObject &placed : segment.objects) {
+    DataObjectOp objectOp = placed.object;
+    if (!tracker)
+      return objectOp.emitOpError(
+          "is placed by the linker and requires relocatable emission");
+    section.writeZeros(segmentStart + placed.offset - section.offset());
+    if (failed(recordDataRelocations(objectOp, section.offset(), indexSpace,
+                                     *tracker)))
+      return failure();
+    if (std::optional<StringRef> data = objectOp.getData())
+      section.writeBytes(reinterpret_cast<const uint8_t *>(data->data()),
+                         data->size());
+    else
+      section.writeZeros(objectOp.getSize());
+  }
+  return success();
+}
+
 /// Emit the data section (section 11).
 /// Relocations of data objects are recorded against the section payload.
 static LogicalResult emitDataSection(BinaryWriter &output,
@@ -602,25 +572,14 @@ static LogicalResult emitDataSection(BinaryWriter &output,
     section.writeByte(wc::Opcode::End);
     section.writeULEB128(segment.size);
 
-    if (auto dataOp = dyn_cast<DataOp>(segment.op)) {
+    if (DataOp dataOp = segment.fixedData) {
       StringRef data = dataOp.getData();
       section.writeBytes(reinterpret_cast<const uint8_t *>(data.data()),
                          data.size());
       continue;
     }
-
-    auto objectOp = cast<DataObjectOp>(segment.op);
-    if (!tracker)
-      return objectOp.emitOpError(
-          "is placed by the linker and requires relocatable emission");
-    if (failed(recordDataRelocations(objectOp, section.offset(), indexSpace,
-                                     *tracker)))
+    if (failed(emitPlacedObjects(section, segment, indexSpace, tracker)))
       return failure();
-    if (std::optional<StringRef> data = objectOp.getData())
-      section.writeBytes(reinterpret_cast<const uint8_t *>(data->data()),
-                         data->size());
-    else
-      section.writeZeros(segment.size);
   }
 
   output.writeSection(wc::SectionId::Data, section);

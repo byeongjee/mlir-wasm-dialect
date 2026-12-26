@@ -60,6 +60,7 @@
 // CHECK-NEXT: }
 
 // CHECK: wasmstack.data_object @counter size = 4 align = 4
+// CHECK-NEXT: wasmstack.data_object @entry local retain size = 4 align = 4 section = "registry" "\01\00\00\00"
 // CHECK-NEXT: wasmstack.data_object @text local constant size = 3 align = 1 "hi\00"
 // CHECK-NEXT: wasmstack.data_object @table weak retain size = 8 align = 4 "\00\00\00\00\00\00\00\00" relocations [#wasmstack.function_reloc<offset = 0, symbol = @callee>, #wasmstack.address_reloc<offset = 4, symbol = @text, addend = 1>]
 // CHECK-NEXT: wasmstack.data_import @stdout
@@ -67,6 +68,7 @@
 
 module {
   wami.global @counter size 4 align 4
+  wami.global private retain @entry size 4 align 4 section "registry" initializer "\01\00\00\00"
   wami.global private constant @text size 3 align 1 initializer "hi\00"
   wami.global weak retain @table size 8 align 4 initializer "\00\00\00\00\00\00\00\00"
       relocations [#wami.relocation<offset = 0, kind = function, symbol = @callee>,

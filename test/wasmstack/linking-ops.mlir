@@ -10,6 +10,7 @@
 // ROUNDTRIP: wasmstack.data_object @message local constant size = 3 align = 1 "hi\00"
 // ROUNDTRIP: wasmstack.data_object @zeroes weak retain size = 16 align = 8
 // ROUNDTRIP: wasmstack.data_object @pointers size = 8 align = 4 "\00\00\00\00\00\00\00\00" relocations [#wasmstack.address_reloc<offset = 0, symbol = @message, addend = 1>, #wasmstack.function_reloc<offset = 4, symbol = @callee>]
+// ROUNDTRIP: wasmstack.data_object @entry local retain size = 4 align = 4 section = "registry" "\01\00\00\00"
 // ROUNDTRIP: wasmstack.data_import @stdout
 // ROUNDTRIP: wasmstack.data_import @optional weak
 // ROUNDTRIP: wasmstack.func @callee : (i32) -> i32 local {
@@ -36,6 +37,7 @@ wasmstack.module {
   wasmstack.data_object @message local constant size = 3 align = 1 "hi\00"
   wasmstack.data_object @zeroes weak retain size = 16 align = 8
   wasmstack.data_object @pointers size = 8 align = 4 "\00\00\00\00\00\00\00\00" relocations [#wasmstack.address_reloc<offset = 0, symbol = @message, addend = 1>, #wasmstack.function_reloc<offset = 4, symbol = @callee>]
+  wasmstack.data_object @entry local retain size = 4 align = 4 section = "registry" "\01\00\00\00"
   wasmstack.data_import @stdout
   wasmstack.data_import @optional weak
 

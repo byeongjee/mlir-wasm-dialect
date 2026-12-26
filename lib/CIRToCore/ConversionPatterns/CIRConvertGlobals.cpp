@@ -92,7 +92,8 @@ LogicalResult GlobalOpLowering::createAlias(cir::GlobalOp op,
                                       : StringAttr(),
       binding == SymbolBinding::Weak, op.getConstant(), /*retain=*/false,
       /*external=*/false, IntegerAttr(), IntegerAttr(), StringAttr(),
-      ArrayAttr(), FlatSymbolRefAttr::get(builder.getContext(), *target));
+      StringAttr(), ArrayAttr(),
+      FlatSymbolRefAttr::get(builder.getContext(), *target));
   return success();
 }
 
@@ -103,7 +104,14 @@ void GlobalOpLowering::createDeclaration(cir::GlobalOp op,
       builder, op.getLoc(), op.getSymName(), builder.getStringAttr("private"),
       binding == SymbolBinding::Weak, op.getConstant(),
       /*retain=*/false, /*external=*/true, IntegerAttr(), IntegerAttr(),
-      StringAttr(), ArrayAttr(), FlatSymbolRefAttr());
+      StringAttr(), StringAttr(), ArrayAttr(), FlatSymbolRefAttr());
+}
+
+/// Object writers turn the contents of these sections into start-up functions
+/// instead of data.
+static bool holdsInitFunctions(StringRef section) {
+  return section.starts_with(".init_array") ||
+         section.starts_with(".fini_array");
 }
 
 LogicalResult GlobalOpLowering::createDefinition(cir::GlobalOp op,
@@ -111,6 +119,12 @@ LogicalResult GlobalOpLowering::createDefinition(cir::GlobalOp op,
                                                  OpBuilder &builder) const {
   Location loc = op.getLoc();
   Type type = op.getSymType();
+  StringRef section = op.getSection().value_or("");
+  if (holdsInitFunctions(section))
+    return unsupported(loc, "section \"" + section + "\" of @" +
+                                op.getSymName() +
+                                "; use the constructor or destructor "
+                                "attribute on the function");
   FailureOr<SerializedInitializer> initializer =
       serializeInitializer(context, *op.getInitialValue(), type, loc);
   if (failed(initializer))
@@ -119,6 +133,7 @@ LogicalResult GlobalOpLowering::createDefinition(cir::GlobalOp op,
   properties.name = op.getSymName().str();
   properties.alignment =
       op.getAlignment().value_or(context.getLayout().alignOf(type));
+  properties.section = section.str();
   properties.isPrivate = binding == SymbolBinding::Local;
   properties.isWeak = binding == SymbolBinding::Weak;
   properties.isConstant = op.getConstant();
