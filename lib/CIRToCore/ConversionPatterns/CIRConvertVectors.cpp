@@ -516,14 +516,14 @@ void populateCIRConvertVectorsPatterns(ConversionContext &context,
                                                                    patterns);
   addElementwisePatterns<
       cir::AddSatOp, cir::SubSatOp, cir::AbsOp, cir::BitClzOp, cir::BitCtzOp,
-      cir::FAbsOp, cir::SqrtOp, cir::FloorOp, cir::CeilOp, cir::TruncOp,
-      cir::RoundOp, cir::RoundEvenOp, cir::RintOp, cir::NearbyintOp, cir::SinOp,
-      cir::CosOp, cir::TanOp, cir::ASinOp, cir::ACosOp, cir::ATanOp,
-      cir::SinhOp, cir::CoshOp, cir::TanhOp, cir::ExpOp, cir::Exp2Op,
-      cir::Exp10Op, cir::LogOp, cir::Log2Op, cir::Log10Op, cir::CopysignOp,
-      cir::FMaxNumOp, cir::FMinNumOp, cir::FMaximumOp, cir::FMinimumOp,
-      cir::FModOp, cir::PowOp, cir::ATan2Op, cir::LdexpOp, cir::FMAOp>(
-      context, patterns);
+      cir::BitReverseOp, cir::FAbsOp, cir::SqrtOp, cir::FloorOp, cir::CeilOp,
+      cir::TruncOp, cir::RoundOp, cir::RoundEvenOp, cir::RintOp,
+      cir::NearbyintOp, cir::SinOp, cir::CosOp, cir::TanOp, cir::ASinOp,
+      cir::ACosOp, cir::ATanOp, cir::SinhOp, cir::CoshOp, cir::TanhOp,
+      cir::ExpOp, cir::Exp2Op, cir::Exp10Op, cir::LogOp, cir::Log2Op,
+      cir::Log10Op, cir::CopysignOp, cir::FMaxNumOp, cir::FMinNumOp,
+      cir::FMaximumOp, cir::FMinimumOp, cir::FModOp, cir::PowOp, cir::ATan2Op,
+      cir::LdexpOp, cir::FMAOp>(context, patterns);
 }
 
 } // namespace mlir::cirtocore
