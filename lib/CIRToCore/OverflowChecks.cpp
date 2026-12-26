@@ -174,7 +174,9 @@ WideInteger WideArithmetic::extend(Value value) {
   Value typedZero = cir::ConstantOp::create(
       builder, loc, cir::IntAttr::get(type, APInt::getZero(type.getWidth())));
   Value isNegative = compare(cir::CmpOpKind::lt, value, typedZero);
-  return {low, select(isNegative, allOnes(), zero())};
+  Value whenNegative = allOnes();
+  Value otherwise = zero();
+  return {low, select(isNegative, whenNegative, otherwise)};
 }
 
 WideInteger WideArithmetic::split(Value operand) {
@@ -196,9 +198,9 @@ WideArithmetic::Result WideArithmetic::compute(cir::AddOverflowOp op,
                                                WideInteger rhs) {
   Value low = add(lhs.low, rhs.low);
   Value carries = compare(cir::CmpOpKind::lt, low, lhs.low);
-  Value high = add(add(lhs.sign, rhs.sign),
-                   cast(cir::CastKind::bool_to_int, carries, halfType));
-  return {{low, high}, Value()};
+  Value signs = add(lhs.sign, rhs.sign);
+  Value carry = cast(cir::CastKind::bool_to_int, carries, halfType);
+  return {{low, add(signs, carry)}, Value()};
 }
 
 WideArithmetic::Result WideArithmetic::compute(cir::SubOverflowOp op,
@@ -206,17 +208,18 @@ WideArithmetic::Result WideArithmetic::compute(cir::SubOverflowOp op,
                                                WideInteger rhs) {
   Value low = sub(lhs.low, rhs.low);
   Value borrows = compare(cir::CmpOpKind::lt, lhs.low, rhs.low);
-  Value high = sub(sub(lhs.sign, rhs.sign),
-                   cast(cir::CastKind::bool_to_int, borrows, halfType));
-  return {{low, high}, Value()};
+  Value signs = sub(lhs.sign, rhs.sign);
+  Value borrow = cast(cir::CastKind::bool_to_int, borrows, halfType);
+  return {{low, sub(signs, borrow)}, Value()};
 }
 
 WideArithmetic::Result WideArithmetic::compute(cir::MulOverflowOp op,
                                                WideInteger lhs,
                                                WideInteger rhs) {
+  Value lhsMagnitude = negateIf(lhs.sign, lhs.low);
+  Value rhsMagnitude = negateIf(rhs.sign, rhs.low);
   auto magnitude = cir::MulOverflowOp::create(builder, loc, halfType,
-                                              negateIf(lhs.sign, lhs.low),
-                                              negateIf(rhs.sign, rhs.low));
+                                              lhsMagnitude, rhsMagnitude);
   Value sign = bitXor(lhs.sign, rhs.sign);
   Value isZero = compare(cir::CmpOpKind::eq, magnitude.getResult(), zero());
   return {{negateIf(sign, magnitude.getResult()), select(isZero, zero(), sign)},
@@ -233,12 +236,15 @@ Value WideArithmetic::wrap(Value value, Type type) {
 
 /// The wrapped result is right iff converting it back gives the exact one.
 template <typename OverflowOp> void WideArithmetic::expand(OverflowOp op) {
-  Result exact = compute(op, split(op.getLhs()), split(op.getRhs()));
+  WideInteger lhs = split(op.getLhs());
+  WideInteger rhs = split(op.getRhs());
+  Result exact = compute(op, lhs, rhs);
   Value result = wrap(exact.value.low, op.getResult().getType());
   WideInteger extended = extend(result);
-  Value overflow =
-      either(compare(cir::CmpOpKind::ne, extended.low, exact.value.low),
-             compare(cir::CmpOpKind::ne, extended.sign, exact.value.sign));
+  Value lowDiffers = compare(cir::CmpOpKind::ne, extended.low, exact.value.low);
+  Value signDiffers =
+      compare(cir::CmpOpKind::ne, extended.sign, exact.value.sign);
+  Value overflow = either(lowDiffers, signDiffers);
   if (exact.exceeds)
     overflow = either(overflow, exact.exceeds);
   op.getResult().replaceAllUsesWith(result);

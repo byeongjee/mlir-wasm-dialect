@@ -111,8 +111,8 @@ LogicalResult storeLane(ConversionContext &context, OpBuilder &builder,
     return storeValue(context, builder, loc, lane.type, value, lane.address);
   ScalarBuilder scalars(builder, loc);
   Value mask = scalars.shiftLeft(scalars.constantLike(lane.bit, 1), lane.bit);
-  Value others = scalars.bitAnd(loadByte(builder, loc, lane.address),
-                                scalars.bitNot(mask));
+  Value byte = loadByte(builder, loc, lane.address);
+  Value others = scalars.bitAnd(byte, scalars.bitNot(mask));
   Value bits = scalars.shiftLeft(resizeInteger(builder, loc, value, bitsPerByte,
                                                /*signExtend=*/false),
                                  lane.bit);
@@ -126,10 +126,12 @@ LogicalResult storeLane(ConversionContext &context, OpBuilder &builder,
 Value createVectorTemporary(ConversionContext &context, OpBuilder &builder,
                             Location loc, Type type, const LaneLayout &lanes) {
   Value vector = createTemporary(context, builder, loc, type);
-  if (lanes.isBitPacked())
-    wami::MemoryFillOp::create(
-        builder, loc, vector, createAddressConstant(builder, loc, 0),
-        createAddressConstant(builder, loc, context.getLayout().sizeOf(type)));
+  if (lanes.isBitPacked()) {
+    Value zero = createAddressConstant(builder, loc, 0);
+    Value size =
+        createAddressConstant(builder, loc, context.getLayout().sizeOf(type));
+    wami::MemoryFillOp::create(builder, loc, vector, zero, size);
+  }
   return vector;
 }
 

@@ -89,12 +89,13 @@ static FailureOr<Value> storeLanes(ConversionContext &context,
     return failure();
   Value object =
       createVectorTemporary(context, builder, loc, passing.sourceType, *lanes);
-  for (auto [index, value] : llvm::enumerate(passed))
-    if (failed(storeLane(context, builder, loc,
-                         createLane(builder, loc, *lanes, object, index),
-                         resizeLane(builder, loc, value, *laneType,
-                                    /*signExtend=*/false))))
+  for (auto [index, value] : llvm::enumerate(passed)) {
+    Lane lane = createLane(builder, loc, *lanes, object, index);
+    Value stored =
+        resizeLane(builder, loc, value, *laneType, /*signExtend=*/false);
+    if (failed(storeLane(context, builder, loc, lane, stored)))
       return failure();
+  }
   return object;
 }
 
