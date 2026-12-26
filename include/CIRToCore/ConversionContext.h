@@ -92,8 +92,10 @@ private:
 template <typename SourceOp>
 class CIRToCorePattern : public OpConversionPattern<SourceOp> {
 public:
-  CIRToCorePattern(ConversionContext &context, MLIRContext *mlirContext)
-      : OpConversionPattern<SourceOp>(context.getTypeConverter(), mlirContext),
+  CIRToCorePattern(ConversionContext &context, MLIRContext *mlirContext,
+                   PatternBenefit benefit = 1)
+      : OpConversionPattern<SourceOp>(context.getTypeConverter(), mlirContext,
+                                      benefit),
         context(context) {}
 
 protected:

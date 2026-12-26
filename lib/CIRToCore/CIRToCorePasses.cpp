@@ -19,6 +19,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertBuiltins.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCalls.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertCasts.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertComplex.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertConstants.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertControlFlow.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertFloatBuiltins.h"
@@ -28,6 +29,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertIntegerBuiltins.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertVarArgs.h"
+#include "CIRToCore/ConversionPatterns/CIRConvertVectors.h"
 #include "WAMI/WAMIDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -64,6 +66,8 @@ static void populateCIRToCorePatterns(ConversionContext &context,
   populateCIRConvertIntegerBuiltinsPatterns(context, patterns);
   populateCIRConvertFloatBuiltinsPatterns(context, patterns);
   populateCIRConvertBuiltinsPatterns(context, patterns);
+  populateCIRConvertComplexPatterns(context, patterns);
+  populateCIRConvertVectorsPatterns(context, patterns);
 }
 
 /// The conversion driver never visits unreachable blocks, which would leave
