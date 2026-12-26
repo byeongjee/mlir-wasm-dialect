@@ -651,6 +651,23 @@ std::string WasmStackEmitter::getLabelForExitLevel(unsigned exitLevel,
   return labelStack[labelStack.size() - 1 - exitLevel].first;
 }
 
+void WasmStackEmitter::emitRegionBlocks(Region &region, bool isInLoop) {
+  llvm::DenseSet<Block *> processed;
+  Block *currentBlock = region.empty() ? nullptr : &region.front();
+  while (currentBlock && processed.insert(currentBlock).second) {
+    materializeEntryBlockArguments(*currentBlock);
+    for (Operation &op : currentBlock->without_terminator()) {
+      emitOperationAndDropUnused(&op);
+      if (failed)
+        return;
+    }
+    currentBlock =
+        emitTerminatorAndGetNext(currentBlock->getTerminator(), isInLoop);
+    if (failed)
+      return;
+  }
+}
+
 void WasmStackEmitter::emitBlock(wasmssa::BlockOp blockOp) {
   Location loc = blockOp.getLoc();
 
@@ -693,35 +710,7 @@ void WasmStackEmitter::emitBlock(wasmssa::BlockOp blockOp) {
   ScopedLabel labelGuard(*this, label, /*isLoop=*/false);
   builder.setInsertionPointToStart(entryBlock);
 
-  // 4. CFG linearization: process all blocks by following terminators
-  // This handles multi-block regions where branch_if has else successors
-  if (!blockOp.getBody().empty()) {
-    Block *currentBlock = &blockOp.getBody().front();
-    llvm::DenseSet<Block *> processed;
-
-    while (currentBlock && !processed.contains(currentBlock)) {
-      processed.insert(currentBlock);
-      materializeEntryBlockArguments(*currentBlock);
-
-      // Emit all operations EXCEPT the terminator
-      for (Operation &op : currentBlock->without_terminator()) {
-        emitOperationAndDropUnused(&op);
-        if (failed)
-          return;
-      }
-
-      // Handle terminator and get next block to process
-      Operation *terminator = currentBlock->getTerminator();
-      if (terminator) {
-        currentBlock = emitTerminatorAndGetNext(terminator, /*isInLoop=*/false);
-      } else {
-        currentBlock = nullptr;
-      }
-      if (failed)
-        return;
-    }
-  }
-  // ScopedLabel destructor pops the label automatically
+  emitRegionBlocks(blockOp.getBody(), /*isInLoop=*/false);
 }
 
 void WasmStackEmitter::emitLoop(wasmssa::LoopOp loopOp) {
@@ -770,34 +759,7 @@ void WasmStackEmitter::emitLoop(wasmssa::LoopOp loopOp) {
   ScopedLabel labelGuard(*this, label, /*isLoop=*/true);
   builder.setInsertionPointToStart(entryBlock);
 
-  // 4. CFG linearization: process all blocks by following terminators
-  if (!loopOp.getBody().empty()) {
-    Block *currentBlock = &loopOp.getBody().front();
-    llvm::DenseSet<Block *> processed;
-
-    while (currentBlock && !processed.contains(currentBlock)) {
-      processed.insert(currentBlock);
-      materializeEntryBlockArguments(*currentBlock);
-
-      // Emit all operations EXCEPT the terminator
-      for (Operation &op : currentBlock->without_terminator()) {
-        emitOperationAndDropUnused(&op);
-        if (failed)
-          return;
-      }
-
-      // Handle terminator and get next block to process
-      Operation *terminator = currentBlock->getTerminator();
-      if (terminator) {
-        currentBlock = emitTerminatorAndGetNext(terminator, /*isInLoop=*/true);
-      } else {
-        currentBlock = nullptr;
-      }
-      if (failed)
-        return;
-    }
-  }
-  // ScopedLabel destructor pops the label automatically
+  emitRegionBlocks(loopOp.getBody(), /*isInLoop=*/true);
 }
 
 void WasmStackEmitter::emitIf(wasmssa::IfOp ifOp) {
@@ -855,29 +817,7 @@ void WasmStackEmitter::emitIf(wasmssa::IfOp ifOp) {
     ScopedStackState stackGuard(*this);
     builder.setInsertionPointToStart(entryBlock);
 
-    Block *currentBlock = &srcRegion.front();
-    llvm::DenseSet<Block *> processed;
-
-    while (currentBlock && !processed.contains(currentBlock)) {
-      processed.insert(currentBlock);
-      materializeEntryBlockArguments(*currentBlock);
-
-      for (Operation &op : currentBlock->without_terminator()) {
-        emitOperationAndDropUnused(&op);
-        if (failed)
-          return;
-      }
-
-      Operation *terminator = currentBlock->getTerminator();
-      if (terminator) {
-        currentBlock = emitTerminatorAndGetNext(terminator, /*isInLoop=*/false);
-      } else {
-        currentBlock = nullptr;
-      }
-
-      if (failed)
-        return;
-    }
+    emitRegionBlocks(srcRegion, /*isInLoop=*/false);
   };
 
   emitIfRegion(ifOp.getIf(), wasmIf.getThenBody(), /*requireEntryBlock=*/true);

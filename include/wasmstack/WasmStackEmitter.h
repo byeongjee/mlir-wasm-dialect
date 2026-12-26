@@ -152,6 +152,10 @@ private:
   /// Get the branch label for a given exit level.
   std::string getLabelForExitLevel(unsigned exitLevel, Operation *contextOp);
 
+  /// Emits the blocks of a control-flow region in the order its terminators
+  /// lead through them.
+  void emitRegionBlocks(Region &region, bool isInLoop);
+
   /// Emit a WasmSSA block operation
   void emitBlock(wasmssa::BlockOp blockOp);
 
