@@ -14,16 +14,52 @@
 #include "WAMI/WAMIAttrs.h"
 #include "WAMI/WAMIDialect.h"
 #include "WAMI/WAMITypes.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/WasmSSA/IR/WasmSSA.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
 
-#define GET_OP_CLASSES
-#include "WAMI/WAMIOps.cpp.inc"
-
 using namespace mlir;
 using namespace mlir::wami;
+
+static void parseOptionalFlag(OpAsmParser &parser, StringRef keyword,
+                              UnitAttr &flag) {
+  if (succeeded(parser.parseOptionalKeyword(keyword)))
+    flag = parser.getBuilder().getUnitAttr();
+}
+
+static ParseResult parseGlobalHeader(OpAsmParser &parser,
+                                     StringAttr &visibility, UnitAttr &weak,
+                                     UnitAttr &constant, UnitAttr &retain,
+                                     StringAttr &symName) {
+  StringRef visibilityKeyword;
+  if (succeeded(parser.parseOptionalKeyword(&visibilityKeyword,
+                                            {"public", "private"})))
+    visibility = parser.getBuilder().getStringAttr(visibilityKeyword);
+  parseOptionalFlag(parser, "weak", weak);
+  parseOptionalFlag(parser, "constant", constant);
+  parseOptionalFlag(parser, "retain", retain);
+  return parser.parseSymbolName(symName);
+}
+
+static void printGlobalHeader(OpAsmPrinter &printer, Operation *,
+                              StringAttr visibility, UnitAttr weak,
+                              UnitAttr constant, UnitAttr retain,
+                              StringAttr symName) {
+  if (visibility)
+    printer << visibility.getValue() << ' ';
+  if (weak)
+    printer << "weak ";
+  if (constant)
+    printer << "constant ";
+  if (retain)
+    printer << "retain ";
+  printer.printSymbolName(symName.getValue());
+}
+
+#define GET_OP_CLASSES
+#include "WAMI/WAMIOps.cpp.inc"
 
 namespace {
 
@@ -435,4 +471,175 @@ LogicalResult BarrierOp::verify() {
   return verifyTypeSequence("barrier yield types",
                             yieldOp.getValues().getTypes(), getResultTypes(),
                             *this);
+}
+
+//===----------------------------------------------------------------------===//
+// Memory Operations
+//===----------------------------------------------------------------------===//
+
+static LogicalResult verifyNarrowAccessWidth(Operation *op, Type valueType,
+                                             std::optional<uint64_t> memBits) {
+  if (!memBits)
+    return success();
+  if (!valueType.isInteger(32) && !valueType.isInteger(64))
+    return op->emitOpError("'mem_bits' requires an i32 or i64 value type, got ")
+           << valueType;
+  if (*memBits >= valueType.getIntOrFloatBitWidth())
+    return op->emitOpError("'mem_bits' (")
+           << *memBits << ") must be smaller than the width of " << valueType;
+  return success();
+}
+
+LogicalResult LoadOp::verify() {
+  if (getSignExtend() && !getMemBits())
+    return emitOpError("'sign_extend' requires 'mem_bits'");
+  return verifyNarrowAccessWidth(*this, getResult().getType(), getMemBits());
+}
+
+void LoadOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Read::get());
+  if (getIsVolatile())
+    effects.emplace_back(MemoryEffects::Write::get());
+}
+
+LogicalResult StoreOp::verify() {
+  return verifyNarrowAccessWidth(*this, getValue().getType(), getMemBits());
+}
+
+//===----------------------------------------------------------------------===//
+// Symbol Address Operations
+//===----------------------------------------------------------------------===//
+
+static bool isFunctionSymbol(Operation *symbol) {
+  return isa_and_nonnull<func::FuncOp, wasmssa::FuncOp, wasmssa::FuncImportOp>(
+      symbol);
+}
+
+static bool isDataSymbol(Operation *symbol) {
+  return isa_and_nonnull<GlobalOp>(symbol);
+}
+
+static LogicalResult verifyAddendFitsInI32(Operation *op, int64_t addend) {
+  if (!llvm::isInt<32>(addend))
+    return op->emitOpError("addend ") << addend << " does not fit in 32 bits";
+  return success();
+}
+
+LogicalResult
+SymbolAddressOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *symbol =
+      symbolTable.lookupNearestSymbolFrom(getOperation(), getSymbolAttr());
+  if (!isDataSymbol(symbol))
+    return emitOpError() << getSymbolAttr()
+                         << " does not reference a wami.global";
+  return verifyAddendFitsInI32(*this, getSignedAddend());
+}
+
+LogicalResult
+FuncAddressOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *symbol =
+      symbolTable.lookupNearestSymbolFrom(getOperation(), getFunctionAttr());
+  if (!isFunctionSymbol(symbol))
+    return emitOpError() << getFunctionAttr()
+                         << " does not reference a function";
+  return success();
+}
+
+FunctionType CallIndirectOp::getCalleeType() {
+  return FunctionType::get(getContext(), getArgs().getTypes(),
+                           getResultTypes());
+}
+
+//===----------------------------------------------------------------------===//
+// Module-Level Data
+//===----------------------------------------------------------------------===//
+
+static constexpr int64_t relocationSlotSize = 4;
+
+SmallVector<RelocationAttr> GlobalOp::getRelocationList() {
+  SmallVector<RelocationAttr> relocations;
+  if (ArrayAttr array = getRelocationsAttr())
+    llvm::append_range(relocations, array.getAsRange<RelocationAttr>());
+  return relocations;
+}
+
+static LogicalResult verifyGlobalDeclaration(GlobalOp global) {
+  if (global.getSize() || global.getAlignment() || global.getInitializer() ||
+      global.getRelocations() || global.getRetain())
+    return global.emitOpError(
+        "external declaration must not have size, alignment, initializer, "
+        "relocations or retain");
+  return success();
+}
+
+static LogicalResult verifyRelocationSlots(GlobalOp global, int64_t size) {
+  int64_t firstFreeOffset = 0;
+  for (RelocationAttr relocation : global.getRelocationList()) {
+    int64_t offset = relocation.getOffset();
+    if (offset < 0 || offset > size - relocationSlotSize)
+      return global.emitOpError("relocation slot at offset ")
+             << offset << " does not fit in " << size << " bytes";
+    if (offset < firstFreeOffset)
+      return global.emitOpError("relocation at offset ")
+             << offset
+             << " overlaps or precedes the previous relocation; slots must be "
+                "listed by ascending offset";
+    firstFreeOffset = offset + relocationSlotSize;
+  }
+  return success();
+}
+
+static LogicalResult verifyGlobalDefinition(GlobalOp global) {
+  if (!global.getSize() || !global.getAlignment())
+    return global.emitOpError("definition requires 'size' and 'align'");
+  int64_t size = *global.getSize();
+
+  std::optional<StringRef> initializer = global.getInitializer();
+  if (initializer && static_cast<int64_t>(initializer->size()) != size)
+    return global.emitOpError("initializer has ")
+           << initializer->size() << " bytes but 'size' is " << size;
+  if (global.getRelocations() && !initializer)
+    return global.emitOpError("relocations require an initializer");
+  return verifyRelocationSlots(global, size);
+}
+
+LogicalResult GlobalOp::verify() {
+  if (getVisibility() == SymbolTable::Visibility::Nested)
+    return emitOpError("visibility must be public or private");
+  if (getWeak() && isPrivate() && !isDeclaration())
+    return emitOpError("private (local) definition cannot have weak binding");
+  return isDeclaration() ? verifyGlobalDeclaration(*this)
+                         : verifyGlobalDefinition(*this);
+}
+
+static LogicalResult verifyRelocationTarget(GlobalOp global,
+                                            RelocationAttr relocation,
+                                            Operation *symbol) {
+  switch (relocation.getKind()) {
+  case RelocationKind::Data:
+    if (!isDataSymbol(symbol))
+      return global.emitOpError("data relocation target ")
+             << relocation.getSymbol() << " does not reference a wami.global";
+    return verifyAddendFitsInI32(global, relocation.getAddend());
+  case RelocationKind::Function:
+    if (!isFunctionSymbol(symbol))
+      return global.emitOpError("function relocation target ")
+             << relocation.getSymbol() << " does not reference a function";
+    if (relocation.getAddend() != 0)
+      return global.emitOpError("function relocation must have addend 0");
+    return success();
+  }
+  llvm_unreachable("unknown relocation kind");
+}
+
+LogicalResult GlobalOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  for (RelocationAttr relocation : getRelocationList()) {
+    Operation *symbol = symbolTable.lookupNearestSymbolFrom(
+        getOperation(), relocation.getSymbol());
+    if (failed(verifyRelocationTarget(*this, relocation, symbol)))
+      return failure();
+  }
+  return success();
 }

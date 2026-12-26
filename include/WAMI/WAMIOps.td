@@ -11,6 +11,7 @@
 
 include "WAMI/WAMITypes.td"
 include "WAMI/WAMIAttrs.td"
+include "mlir/IR/CommonAttrConstraints.td"
 include "mlir/IR/OpBase.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
@@ -61,39 +62,459 @@ def WAMI_SelectOp : WAMI_Op<"select", [
 // Memory Operations
 //===----------------------------------------------------------------------===//
 
-def WAMI_LoadOp : WAMI_Op<"load", [MemoryEffects<[MemRead]>]> {
+def WAMI_MemoryValueType
+    : AnyTypeOf<[I8, I16, I32, I64, I128, F32, F64, F128],
+                "linear-memory value type">;
+
+def WAMI_AlignmentAttr : IntValidAlignment<I64Attr>;
+
+def WAMI_ByteSizeAttr
+    : ConfinedAttr<I64Attr, [IntNonNegative, IntMaxValue<4294967295>]>;
+
+def WAMI_MemBitsAttr : ConfinedAttr<I64Attr, [IntIsOneOf<[8, 16, 32]>]>;
+
+defvar MemoryAccessAttrDoc = [{
+    Optional modifiers, in this order after the operands:
+    * `volatile` (attribute `is_volatile`): the access is a C `volatile`
+      access and must neither be removed nor merged with another access.
+    * `align A` (attribute `alignment`): the address is known to be a multiple
+      of `A` bytes (a power of two). When absent the access is naturally
+      aligned, i.e. aligned to the number of bytes it accesses in memory
+      (16 for i128/f128, `mem_bits / 8` for narrow accesses).
+    * `mem_bits 8 | 16 | 32`: only the low `mem_bits` bits of the value are
+      held in memory. Requires an i32 or i64 value type that is wider than
+      `mem_bits`.
+}];
+
+def WAMI_LoadOp : WAMI_Op<"load", [
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
+]> {
   let summary = "Load value from linear memory";
   let description = [{
-    Load a value from WebAssembly linear memory at the given address.
-    The address is a 32-bit integer (i32) representing a byte offset
-    into linear memory.
+    Load a little-endian value of the result type from WebAssembly linear
+    memory at the given byte address.
+
+    A load only reads memory (a volatile load additionally reports a write so
+    that it is never removed or merged).
+
+  }] # MemoryAccessAttrDoc # [{
+    * `signed` (attribute `sign_extend`): only with `mem_bits`; the narrow
+      memory value is sign-extended to the result type. Without it the value
+      is zero-extended.
 
     Example:
     ```mlir
     %value = wami.load %addr : i32
     %float = wami.load %addr : f32
+    %wide = wami.load %addr : i128
+    %packed = wami.load %addr align 1 : i32
+    %device = wami.load %addr volatile : i16
+    %zext = wami.load %addr mem_bits 8 : i32
+    %sext = wami.load %addr volatile align 1 mem_bits 16 signed : i64
     ```
   }];
-  let arguments = (ins I32:$address);
-  let results = (outs AnyType:$result);
-  let assemblyFormat = "$address attr-dict `:` type($result)";
+  let arguments = (ins
+    I32:$address,
+    UnitAttr:$is_volatile,
+    OptionalAttr<WAMI_AlignmentAttr>:$alignment,
+    OptionalAttr<WAMI_MemBitsAttr>:$mem_bits,
+    UnitAttr:$sign_extend
+  );
+  let results = (outs WAMI_MemoryValueType:$result);
+  let assemblyFormat = [{
+    $address (`volatile` $is_volatile^)? (`align` $alignment^)?
+    (`mem_bits` $mem_bits^)? (`signed` $sign_extend^)? attr-dict
+    `:` type($result)
+  }];
+  let builders = [
+    OpBuilder<(ins "::mlir::Type":$resultType, "::mlir::Value":$address,
+      CArg<"std::optional<uint64_t>", "std::nullopt">:$alignment,
+      CArg<"bool", "false">:$isVolatile), [{
+      build($_builder, $_state, resultType, address, isVolatile,
+            alignment ? $_builder.getI64IntegerAttr(*alignment)
+                      : ::mlir::IntegerAttr(),
+            /*mem_bits=*/::mlir::IntegerAttr(), /*sign_extend=*/false);
+    }]>
+  ];
+  let hasVerifier = 1;
 }
 
-def WAMI_StoreOp : WAMI_Op<"store", []> {
+def WAMI_StoreOp : WAMI_Op<"store", [MemoryEffects<[MemWrite]>]> {
   let summary = "Store value to linear memory";
   let description = [{
-    Store a value to WebAssembly linear memory at the given address.
-    The address is a 32-bit integer (i32) representing a byte offset
-    into linear memory.
+    Store a value in little-endian byte order to WebAssembly linear memory at
+    the given byte address.
+
+  }] # MemoryAccessAttrDoc # [{
 
     Example:
     ```mlir
     wami.store %addr, %value : i32
     wami.store %addr, %float : f32
+    wami.store %addr, %value align 1 : i64
+    wami.store %addr, %value volatile : i8
+    wami.store %addr, %value volatile align 1 mem_bits 8 : i32
     ```
   }];
-  let arguments = (ins I32:$address, AnyType:$value);
-  let assemblyFormat = "$address `,` $value attr-dict `:` type($value)";
+  let arguments = (ins
+    I32:$address,
+    WAMI_MemoryValueType:$value,
+    UnitAttr:$is_volatile,
+    OptionalAttr<WAMI_AlignmentAttr>:$alignment,
+    OptionalAttr<WAMI_MemBitsAttr>:$mem_bits
+  );
+  let assemblyFormat = [{
+    $address `,` $value (`volatile` $is_volatile^)? (`align` $alignment^)?
+    (`mem_bits` $mem_bits^)? attr-dict `:` type($value)
+  }];
+  let builders = [
+    OpBuilder<(ins "::mlir::Value":$address, "::mlir::Value":$value,
+      CArg<"std::optional<uint64_t>", "std::nullopt">:$alignment,
+      CArg<"bool", "false">:$isVolatile), [{
+      build($_builder, $_state, address, value, isVolatile,
+            alignment ? $_builder.getI64IntegerAttr(*alignment)
+                      : ::mlir::IntegerAttr(),
+            /*mem_bits=*/::mlir::IntegerAttr());
+    }]>
+  ];
+  let hasVerifier = 1;
+}
+
+def WAMI_AllocaOp : WAMI_Op<"alloca"> {
+  let summary = "Reserve a fixed-size slot in the function's stack frame";
+  let description = [{
+    Yields the address of `size` bytes of linear-memory stack storage aligned
+    to `alignment` bytes. The slot lives until the enclosing function returns,
+    whatever block the op is in, and executing the op again yields the same
+    address. The contents are uninitialized.
+
+    Example:
+    ```mlir
+    %slot = wami.alloca size 16 align 4 : i32
+    ```
+  }];
+  let arguments = (ins
+    WAMI_ByteSizeAttr:$size,
+    WAMI_AlignmentAttr:$alignment
+  );
+  let results = (outs
+    Res<I32, "", [MemAlloc<AutomaticAllocationScopeResource>]>:$result
+  );
+  let assemblyFormat = [{
+    `size` $size `align` $alignment attr-dict `:` type($result)
+  }];
+  let builders = [
+    OpBuilder<(ins "uint64_t":$size, "uint64_t":$alignment), [{
+      build($_builder, $_state, $_builder.getI32Type(), size, alignment);
+    }]>
+  ];
+}
+
+def WAMI_DynamicAllocaOp : WAMI_Op<"dynamic_alloca", [
+    MemoryEffects<[MemAlloc<AutomaticAllocationScopeResource>, MemWrite]>
+]> {
+  let summary = "Allocate a run-time sized block on the linear-memory stack";
+  let description = [{
+    Moves the stack pointer down by at least `size` bytes and yields the
+    address of the new block, aligned to `alignment` bytes. Every execution
+    allocates a fresh block. The block lives until the function returns or
+    until a `wami.stack_restore` of a stack pointer saved before the
+    allocation.
+
+    Besides allocating, the op reports a write because it changes the stack
+    pointer observed by `wami.stack_save`.
+
+    Example:
+    ```mlir
+    %vla = wami.dynamic_alloca %size align 16 : i32
+    ```
+  }];
+  let arguments = (ins
+    I32:$size,
+    WAMI_AlignmentAttr:$alignment
+  );
+  let results = (outs I32:$result);
+  let assemblyFormat = [{
+    $size `align` $alignment attr-dict `:` type($result)
+  }];
+  let builders = [
+    OpBuilder<(ins "::mlir::Value":$size, "uint64_t":$alignment), [{
+      build($_builder, $_state, $_builder.getI32Type(), size, alignment);
+    }]>
+  ];
+}
+
+def WAMI_StackSaveOp : WAMI_Op<"stack_save", [MemoryEffects<[MemRead]>]> {
+  let summary = "Read the linear-memory stack pointer";
+  let description = [{
+    Yields the current stack pointer for a later `wami.stack_restore`.
+
+    Example:
+    ```mlir
+    %sp = wami.stack_save : i32
+    ```
+  }];
+  let results = (outs I32:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
+  let builders = [
+    OpBuilder<(ins), [{
+      build($_builder, $_state, $_builder.getI32Type());
+    }]>
+  ];
+}
+
+def WAMI_StackRestoreOp
+    : WAMI_Op<"stack_restore", [MemoryEffects<[MemWrite]>]> {
+  let summary = "Reset the linear-memory stack pointer";
+  let description = [{
+    Sets the stack pointer to a value obtained from `wami.stack_save` in the
+    same function, releasing every `wami.dynamic_alloca` block allocated
+    since.
+
+    Example:
+    ```mlir
+    wami.stack_restore %sp
+    ```
+  }];
+  let arguments = (ins I32:$stack_pointer);
+  let assemblyFormat = "$stack_pointer attr-dict";
+}
+
+def WAMI_MemoryCopyOp
+    : WAMI_Op<"memory_copy", [MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Copy a byte range within linear memory";
+  let description = [{
+    Copies `size` bytes from address `source` to address `destination`. The
+    ranges may overlap (memmove semantics). Corresponds to the WebAssembly
+    bulk-memory instruction `memory.copy`.
+
+    Example:
+    ```mlir
+    wami.memory_copy %dst, %src, %size
+    ```
+  }];
+  let arguments = (ins I32:$destination, I32:$source, I32:$size);
+  let assemblyFormat = "$destination `,` $source `,` $size attr-dict";
+}
+
+def WAMI_MemoryFillOp : WAMI_Op<"memory_fill", [MemoryEffects<[MemWrite]>]> {
+  let summary = "Fill a byte range of linear memory";
+  let description = [{
+    Sets `size` bytes starting at address `destination` to the low 8 bits of
+    `value`. Corresponds to the WebAssembly bulk-memory instruction
+    `memory.fill`.
+
+    Example:
+    ```mlir
+    wami.memory_fill %dst, %byte, %size
+    ```
+  }];
+  let arguments = (ins I32:$destination, I32:$value, I32:$size);
+  let assemblyFormat = "$destination `,` $value `,` $size attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// Symbol Address Operations
+//===----------------------------------------------------------------------===//
+
+def WAMI_SymbolAddressOp : WAMI_Op<"symbol_address", [
+    Pure, DeclareOpInterfaceMethods<SymbolUserOpInterface>
+]> {
+  let summary = "Linear-memory address of a data symbol";
+  let description = [{
+    Yields the address of the `wami.global` named `symbol` plus the signed
+    byte offset `addend` (default 0, must fit in 32 bits).
+
+    Example:
+    ```mlir
+    %base = wami.symbol_address @table : i32
+    %third = wami.symbol_address @table + 8 : i32
+    %before = wami.symbol_address @table + -4 : i32
+    ```
+  }];
+  let arguments = (ins
+    FlatSymbolRefAttr:$symbol,
+    DefaultValuedAttr<I64Attr, "0">:$addend
+  );
+  let results = (outs I32:$result);
+  let assemblyFormat = [{
+    $symbol (`+` $addend^)? attr-dict `:` type($result)
+  }];
+  let builders = [
+    OpBuilder<(ins "::llvm::StringRef":$symbol,
+      CArg<"int64_t", "0">:$addend), [{
+      build($_builder, $_state, $_builder.getI32Type(),
+            ::mlir::FlatSymbolRefAttr::get($_builder.getContext(), symbol),
+            $_builder.getI64IntegerAttr(addend));
+    }]>
+  ];
+  let extraClassDeclaration = [{
+    int64_t getSignedAddend() { return getAddendAttr().getInt(); }
+  }];
+}
+
+def WAMI_FuncAddressOp : WAMI_Op<"func_address", [
+    Pure, DeclareOpInterfaceMethods<SymbolUserOpInterface>
+]> {
+  let summary = "Function pointer value of a function symbol";
+  let description = [{
+    Yields the function pointer (index into the indirect function table) of
+    the function named `function`, suitable as the callee of
+    `wami.call_indirect`. The symbol must name a `func.func`, a
+    `wasmssa.func` or a `wasmssa.import_func`.
+
+    Example:
+    ```mlir
+    %callback = wami.func_address @compare : i32
+    ```
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$function);
+  let results = (outs I32:$result);
+  let assemblyFormat = "$function attr-dict `:` type($result)";
+  let builders = [
+    OpBuilder<(ins "::llvm::StringRef":$function), [{
+      build($_builder, $_state, $_builder.getI32Type(),
+            ::mlir::FlatSymbolRefAttr::get($_builder.getContext(), function));
+    }]>
+  ];
+}
+
+//===----------------------------------------------------------------------===//
+// Call and Trap Operations
+//===----------------------------------------------------------------------===//
+
+def WAMI_CallArgumentType
+    : AnyTypeOf<[I32, I64, F32, F64, I128, F128], "call argument type">;
+
+def WAMI_CallResultType
+    : AnyTypeOf<[I32, I64, F32, F64], "call result type">;
+
+def WAMI_CallIndirectOp : WAMI_Op<"call_indirect"> {
+  let summary = "Call through a function pointer";
+  let description = [{
+    Calls the function whose pointer (see `wami.func_address`) is `callee`.
+    The function type written after the colon is the signature the call
+    assumes; calling a function of a different signature traps.
+
+    i128/f128 arguments are allowed until wide values are expanded to pairs of
+    i64; results are always i32, i64, f32 or f64.
+
+    The op has unknown side effects, like `func.call`.
+
+    Example:
+    ```mlir
+    %sum = wami.call_indirect %callee(%a, %b) : (i32, i64) -> i32
+    wami.call_indirect %callee() : () -> ()
+    %lo, %hi = wami.call_indirect %callee(%x) : (f64) -> (i64, i64)
+    ```
+  }];
+  let arguments = (ins
+    I32:$callee,
+    Variadic<WAMI_CallArgumentType>:$args
+  );
+  let results = (outs Variadic<WAMI_CallResultType>:$results);
+  let assemblyFormat = [{
+    $callee `(` $args `)` attr-dict `:` functional-type($args, results)
+  }];
+  let extraClassDeclaration = [{
+    ::mlir::FunctionType getCalleeType();
+  }];
+}
+
+def WAMI_TrapOp : WAMI_Op<"trap"> {
+  let summary = "Abort execution";
+  let description = [{
+    Unconditionally traps (WebAssembly `unreachable`). The op is not a
+    terminator, so it can sit in the middle of a block; it is followed by
+    `ub.unreachable` where a terminator is needed. It declares no side-effect
+    traits on purpose: an op with unknown effects is never removed, hoisted or
+    merged.
+
+    Example:
+    ```mlir
+    wami.trap
+    ```
+  }];
+  let assemblyFormat = "attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// Module-Level Data
+//===----------------------------------------------------------------------===//
+
+def WAMI_GlobalOp : WAMI_Op<"global", [
+    SymbolName, SymbolVisibility, Symbol,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>
+]> {
+  let summary = "Data object in linear memory";
+  let description = [{
+    Defines or declares a data symbol: a block of linear memory that
+    `wami.symbol_address` and relocations of other globals refer to by name.
+
+    Syntax:
+    ```
+    wami.global [private] [weak] [constant] [retain] @name
+        size N align A [initializer "<bytes>"] [relocations [...]]
+    wami.global private [weak] [constant] @name external
+    ```
+
+    Definition:
+    * `size N` (bytes) and `align A` (attribute `alignment`, a power of two)
+      are required.
+    * `initializer "<bytes>"` gives the initial contents and must hold exactly
+      `size` bytes. Without it the object is zero-initialized.
+    * `relocations [...]` lists the 4-byte slots of the initializer that hold
+      symbol addresses (see `#wami.relocation`). Slots are listed by ascending
+      offset, must not overlap and must lie inside the object; relocations
+      require an initializer, whose bytes in a slot are ignored.
+    * `private` visibility gives the symbol local binding (C `static`);
+      otherwise it is a global (external linkage) symbol.
+    * `weak`: weak symbol binding; not allowed on private definitions.
+    * `constant`: the object is never written (read-only data).
+    * `retain`: the object must survive linker garbage collection.
+
+    Declaration: `external` declares a data symbol defined in another object.
+    It has neither size, alignment, initializer, relocations nor `retain`, and
+    like every MLIR symbol declaration it must have `private` visibility.
+
+    Example:
+    ```mlir
+    wami.global @counter size 4 align 4
+    wami.global private constant @greeting size 6 align 1
+        initializer "hello\00"
+    wami.global weak @weak_default size 4 align 4
+        initializer "\2A\00\00\00"
+    wami.global constant retain @vtable size 8 align 4
+        initializer "\00\00\00\00\00\00\00\00"
+        relocations [
+          #wami.relocation<offset = 0, kind = function, symbol = @callback>,
+          #wami.relocation<offset = 4, kind = data, symbol = @greeting,
+                           addend = 2>]
+    wami.global private @stdout external
+    ```
+  }];
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    UnitAttr:$weak,
+    UnitAttr:$constant,
+    UnitAttr:$retain,
+    UnitAttr:$external,
+    OptionalAttr<WAMI_ByteSizeAttr>:$size,
+    OptionalAttr<WAMI_AlignmentAttr>:$alignment,
+    OptionalAttr<StrAttr>:$initializer,
+    OptionalAttr<WAMI_RelocationArrayAttr>:$relocations
+  );
+  let assemblyFormat = [{
+    custom<GlobalHeader>($sym_visibility, $weak, $constant, $retain, $sym_name)
+    (`external` $external^)? (`size` $size^)? (`align` $alignment^)?
+    (`initializer` $initializer^)? (`relocations` $relocations^)? attr-dict
+  }];
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    bool isDeclaration() { return getExternal(); }
+    ::llvm::SmallVector<::mlir::wami::RelocationAttr> getRelocationList();
+  }];
 }
 
 def WAMI_DataOp : WAMI_Op<"data", [SymbolName, Symbol]> {
