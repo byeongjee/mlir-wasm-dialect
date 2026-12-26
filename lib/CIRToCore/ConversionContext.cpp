@@ -36,6 +36,7 @@ ConversionContext::ConversionContext(ModuleOp module)
       recordGlobal(global);
   }
   inferUnprototypedDeclarations();
+  inferUnprototypedAliases();
   if (auto list = module.lookupSymbol<cir::GlobalOp>(linkerRetainedListName))
     recordRetainedSymbols(list);
 }
@@ -117,6 +118,17 @@ void ConversionContext::inferUnprototypedDeclarations() {
   });
 }
 
+void ConversionContext::inferUnprototypedAliases() {
+  for (auto function : module.getOps<cir::FuncOp>()) {
+    if (!function.getNoProto() || !function.getAliasee())
+      continue;
+    StringRef name = function.getSymName();
+    StringRef target = findAliasTarget(name).value_or(name);
+    if (const FunctionSymbol *aliasee = lookupFunction(target))
+      functions[name].type = cir::FuncType(aliasee->type);
+  }
+}
+
 const FunctionSymbol *
 ConversionContext::lookupFunction(StringRef sourceName) const {
   auto found = functions.find(sourceName);
@@ -140,17 +152,24 @@ Type ConversionContext::lookupGlobalType(StringRef sourceName) const {
   return globalTypes.lookup(sourceName);
 }
 
-FailureOr<StringRef> ConversionContext::resolveAlias(StringRef sourceName,
-                                                     Location loc) const {
+std::optional<StringRef>
+ConversionContext::findAliasTarget(StringRef sourceName) const {
   llvm::StringSet<> visited;
   StringRef name = sourceName;
   for (auto alias = aliasees.find(name); alias != aliasees.end();
        alias = aliasees.find(name)) {
     if (!visited.insert(name).second)
-      return unsupported(loc, "cyclic alias @" + sourceName);
+      return std::nullopt;
     name = alias->second;
   }
   return name;
+}
+
+FailureOr<StringRef> ConversionContext::resolveAlias(StringRef sourceName,
+                                                     Location loc) const {
+  if (std::optional<StringRef> target = findAliasTarget(sourceName))
+    return *target;
+  return unsupported(loc, "cyclic alias @" + sourceName);
 }
 
 FailureOr<Type> ConversionContext::convertType(Type type, Location loc) const {

@@ -36,6 +36,9 @@ cir.func internal private @static_function_alias(!s32i) -> !s32i alias(@function
 // CHECK: func.func private @main_alias() -> i32 attributes {wasm.alias_of = @__main_void}
 cir.func @main_alias() -> !s32i alias(@main)
 
+// CHECK: func.func private @unprototyped_alias(i32) -> i32 attributes {wasm.alias_of = @function}
+cir.func no_proto @unprototyped_alias() -> !s32i alias(@function)
+
 cir.func internal private @function(%a: !s32i) -> !s32i {
   cir.return %a : !s32i
 }

@@ -94,12 +94,15 @@ public:
   std::string createConstantName();
 
 private:
+  /// Returns nullopt for a cyclic alias.
+  std::optional<StringRef> findAliasTarget(StringRef sourceName) const;
   void recordFunction(cir::FuncOp function);
   void recordGlobal(cir::GlobalOp global);
   /// Retaining an alias retains the object it names.
   void recordRetainedSymbol(StringRef name);
   void recordRetainedSymbols(cir::GlobalOp list);
   void inferUnprototypedDeclarations();
+  void inferUnprototypedAliases();
 
   ModuleOp module;
   CIRLayout layout;
