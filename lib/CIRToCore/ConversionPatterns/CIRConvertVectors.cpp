@@ -16,13 +16,9 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertVectors.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
 #include "CIRToCore/ConversionPatterns/MemoryAccess.h"
-
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/Matchers.h"
+#include "CIRToCore/ConversionPatterns/VectorLanes.h"
 
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
-
-#include "llvm/Support/MathExtras.h"
 
 namespace mlir::cirtocore {
 
@@ -31,70 +27,6 @@ namespace {
 /// Makes a pattern run before the scalar pattern of the same operation, which
 /// may not expect vector operands.
 constexpr unsigned vectorBenefit = 2;
-
-//===----------------------------------------------------------------------===//
-// Lanes
-//===----------------------------------------------------------------------===//
-
-/// How the lanes of a vector lie in memory.
-struct LaneLayout {
-  Type elementType;
-  uint64_t count = 0;
-  uint64_t size = 0;
-};
-
-bool occupiesWholeBytes(Type elementType) {
-  if (auto integer = dyn_cast<cir::IntType>(elementType))
-    return integer.getWidth() >= 8 && llvm::isPowerOf2_32(integer.getWidth());
-  return !isa<cir::BoolType>(elementType);
-}
-
-FailureOr<LaneLayout> getLaneLayout(ConversionContext &context, Type type,
-                                    Location loc) {
-  auto vector = dyn_cast<cir::VectorType>(type);
-  if (!vector)
-    return unsupported(loc, "vector operation on " + describe(type));
-  if (vector.isScalable())
-    return unsupported(loc, "scalable vector " + describe(type));
-  Type elementType = vector.getElementType();
-  if (!occupiesWholeBytes(elementType))
-    return unsupported(loc, "bit-packed vector " + describe(type));
-  if (failed(context.convertType(elementType, loc)))
-    return failure();
-  return LaneLayout{elementType, vector.getFixedSize(),
-                    context.getLayout().sizeOf(elementType)};
-}
-
-Value createLaneAddress(OpBuilder &builder, Location loc,
-                        const LaneLayout &lanes, Value vector, uint64_t lane) {
-  return offsetAddress(builder, loc, vector, lane * lanes.size);
-}
-
-/// Forces a run-time lane number into the vector. An index out of range is
-/// undefined in C, but it must not reach memory outside of the vector.
-Value createLaneInRange(OpBuilder &builder, Location loc,
-                        const LaneLayout &lanes, Value index) {
-  Value lane = resizeInteger(builder, loc, index, addressWidth,
-                             /*signExtend=*/false);
-  Value lastLane = createAddressConstant(builder, loc, lanes.count - 1);
-  if (llvm::isPowerOf2_64(lanes.count))
-    return arith::AndIOp::create(builder, loc, lane, lastLane);
-  return arith::MinUIOp::create(builder, loc, lane, lastLane);
-}
-
-Value createDynamicLaneAddress(OpBuilder &builder, Location loc,
-                               const LaneLayout &lanes, Value vector,
-                               Value index) {
-  APInt constantLane;
-  if (matchPattern(index, m_ConstantInt(&constantLane)) &&
-      constantLane.ult(lanes.count))
-    return createLaneAddress(builder, loc, lanes, vector,
-                             constantLane.getZExtValue());
-  Value lane = createLaneInRange(builder, loc, lanes, index);
-  Value offset = arith::MulIOp::create(
-      builder, loc, lane, createAddressConstant(builder, loc, lanes.size));
-  return arith::AddIOp::create(builder, loc, vector, offset);
-}
 
 //===----------------------------------------------------------------------===//
 // Construction and access to lanes
@@ -106,13 +38,12 @@ FailureOr<Value> createVector(ConversionContext &context, OpBuilder &builder,
   FailureOr<LaneLayout> lanes = getLaneLayout(context, type, loc);
   if (failed(lanes))
     return failure();
-  Value vector = createTemporary(context, builder, loc, type);
-  for (auto [lane, value] : llvm::enumerate(values)) {
-    Value address = createLaneAddress(builder, loc, *lanes, vector, lane);
-    if (failed(storeValue(context, builder, loc, lanes->elementType, value,
-                          address)))
+  Value vector = createVectorTemporary(context, builder, loc, type, *lanes);
+  for (auto [index, value] : llvm::enumerate(values))
+    if (failed(storeLane(context, builder, loc,
+                         createLane(builder, loc, *lanes, vector, index),
+                         value)))
       return failure();
-  }
   return vector;
 }
 
@@ -124,6 +55,33 @@ struct VecCreateOpLowering : CIRToCorePattern<cir::VecCreateOp> {
                   ConversionPatternRewriter &rewriter) const override {
     FailureOr<Value> vector = createVector(context, rewriter, op.getLoc(),
                                            op.getType(), adaptor.getElements());
+    if (failed(vector))
+      return failure();
+    rewriter.replaceOp(op, *vector);
+    return success();
+  }
+};
+
+/// Global initializers cannot describe single bits, so constant `bool` vectors
+/// are built where they are used.
+struct BoolVectorConstantOpLowering : CIRToCorePattern<cir::ConstantOp> {
+  using CIRToCorePattern::CIRToCorePattern;
+
+  LogicalResult
+  matchAndRewrite(cir::ConstantOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast<cir::VectorType>(op.getType());
+    auto constant = dyn_cast<cir::ConstVectorAttr>(op.getValue());
+    if (!type || !constant || !isa<cir::BoolType>(type.getElementType()))
+      return rewriter.notifyMatchFailure(op, "not a constant bool vector");
+    SmallVector<Value> lanes = llvm::map_to_vector(
+        constant.getElts().getAsRange<cir::BoolAttr>(),
+        [&](cir::BoolAttr lane) {
+          return createIntegerConstant(rewriter, op.getLoc(),
+                                       rewriter.getI1Type(), lane.getValue());
+        });
+    FailureOr<Value> vector =
+        createVector(context, rewriter, op.getLoc(), type, lanes);
     if (failed(vector))
       return failure();
     rewriter.replaceOp(op, *vector);
@@ -162,10 +120,9 @@ struct VecExtractOpLowering : CIRToCorePattern<cir::VecExtractOp> {
         getLaneLayout(context, op.getVec().getType(), loc);
     if (failed(lanes))
       return failure();
-    Value address = createDynamicLaneAddress(
-        rewriter, loc, *lanes, adaptor.getVec(), adaptor.getIndex());
-    FailureOr<Value> value =
-        loadValue(context, rewriter, loc, lanes->elementType, address);
+    Lane lane = createDynamicLane(rewriter, loc, *lanes, adaptor.getVec(),
+                                  adaptor.getIndex());
+    FailureOr<Value> value = loadLane(context, rewriter, loc, lane);
     if (failed(value))
       return failure();
     rewriter.replaceOp(op, *value);
@@ -186,10 +143,9 @@ struct VecInsertOpLowering : CIRToCorePattern<cir::VecInsertOp> {
       return failure();
     Value result = createTemporary(context, rewriter, loc, type);
     copyObject(context, rewriter, loc, type, result, adaptor.getVec());
-    Value address = createDynamicLaneAddress(rewriter, loc, *lanes, result,
-                                             adaptor.getIndex());
-    if (failed(storeValue(context, rewriter, loc, lanes->elementType,
-                          adaptor.getValue(), address)))
+    Lane lane =
+        createDynamicLane(rewriter, loc, *lanes, result, adaptor.getIndex());
+    if (failed(storeLane(context, rewriter, loc, lane, adaptor.getValue())))
       return failure();
     rewriter.replaceOp(op, result);
     return success();
@@ -216,7 +172,8 @@ struct VecShuffleOpLowering : CIRToCorePattern<cir::VecShuffleOp> {
     if (failed(sourceLanes) || failed(resultLanes))
       return failure();
     int64_t sourceCount = sourceLanes->count;
-    Value result = createTemporary(context, rewriter, loc, op.getType());
+    Value result = createVectorTemporary(context, rewriter, loc, op.getType(),
+                                         *resultLanes);
     for (auto [lane, attribute] : llvm::enumerate(op.getIndices())) {
       int64_t index = cast<cir::IntAttr>(attribute).getSInt();
       if (index < 0)
@@ -225,11 +182,11 @@ struct VecShuffleOpLowering : CIRToCorePattern<cir::VecShuffleOp> {
         return unsupported(loc, "shuffle index beyond both operands");
       Value source =
           index < sourceCount ? adaptor.getVec1() : adaptor.getVec2();
-      if (failed(copyLane(
-              rewriter, loc, *sourceLanes,
-              createLaneAddress(rewriter, loc, *sourceLanes, source,
-                                index % sourceCount),
-              createLaneAddress(rewriter, loc, *resultLanes, result, lane))))
+      if (failed(
+              copyLane(rewriter, loc,
+                       createLane(rewriter, loc, *sourceLanes, source,
+                                  index % sourceCount),
+                       createLane(rewriter, loc, *resultLanes, result, lane))))
         return failure();
     }
     rewriter.replaceOp(op, result);
@@ -237,15 +194,12 @@ struct VecShuffleOpLowering : CIRToCorePattern<cir::VecShuffleOp> {
   }
 
 private:
-  LogicalResult copyLane(OpBuilder &builder, Location loc,
-                         const LaneLayout &lanes, Value source,
-                         Value destination) const {
-    FailureOr<Value> value =
-        loadValue(context, builder, loc, lanes.elementType, source);
+  LogicalResult copyLane(OpBuilder &builder, Location loc, const Lane &source,
+                         const Lane &destination) const {
+    FailureOr<Value> value = loadLane(context, builder, loc, source);
     if (failed(value))
       return failure();
-    return storeValue(context, builder, loc, lanes.elementType, *value,
-                      destination);
+    return storeLane(context, builder, loc, destination, *value);
   }
 };
 
@@ -265,16 +219,15 @@ struct VecShuffleDynamicOpLowering
       return failure();
     SmallVector<Value> values;
     for (uint64_t lane = 0; lane < valueLanes->count; ++lane) {
-      FailureOr<Value> index =
-          loadValue(context, rewriter, loc, indexLanes->elementType,
-                    createLaneAddress(rewriter, loc, *indexLanes,
-                                      adaptor.getIndices(), lane));
+      FailureOr<Value> index = loadLane(
+          context, rewriter, loc,
+          createLane(rewriter, loc, *indexLanes, adaptor.getIndices(), lane));
       if (failed(index))
         return failure();
       FailureOr<Value> value =
-          loadValue(context, rewriter, loc, valueLanes->elementType,
-                    createDynamicLaneAddress(rewriter, loc, *valueLanes,
-                                             adaptor.getVec(), *index));
+          loadLane(context, rewriter, loc,
+                   createDynamicLane(rewriter, loc, *valueLanes,
+                                     adaptor.getVec(), *index));
       if (failed(value))
         return failure();
       values.push_back(*value);
@@ -291,6 +244,15 @@ struct VecShuffleDynamicOpLowering
 //===----------------------------------------------------------------------===//
 // Elementwise operations
 //===----------------------------------------------------------------------===//
+
+Value extractLane(OpBuilder &builder, Location loc, Value vector,
+                  uint64_t lane) {
+  auto indexType =
+      cir::IntType::get(builder.getContext(), addressWidth, /*isSigned=*/true);
+  Value index =
+      cir::ConstantOp::create(builder, loc, cir::IntAttr::get(indexType, lane));
+  return cir::VecExtractOp::create(builder, loc, vector, index);
+}
 
 using LaneBuilder = function_ref<Value(ValueRange laneOperands)>;
 
@@ -317,18 +279,13 @@ LogicalResult replaceLanewise(ConversionContext &context, Operation *op,
                                   "' on vectors with different lane counts");
   }
 
-  auto indexType =
-      cir::IntType::get(rewriter.getContext(), addressWidth, /*isSigned=*/true);
   SmallVector<Value> laneResults;
   for (uint64_t lane = 0; lane < resultLanes->count; ++lane) {
-    Value index = cir::ConstantOp::create(rewriter, loc,
-                                          cir::IntAttr::get(indexType, lane));
     SmallVector<Value> laneOperands;
     for (Value operand : op->getOperands())
-      laneOperands.push_back(
-          isa<cir::VectorType>(operand.getType())
-              ? cir::VecExtractOp::create(rewriter, loc, operand, index)
-              : operand);
+      laneOperands.push_back(isa<cir::VectorType>(operand.getType())
+                                 ? extractLane(rewriter, loc, operand, lane)
+                                 : operand);
     laneResults.push_back(buildLane(laneOperands));
   }
   rewriter.replaceOpWithNewOp<cir::VecCreateOp>(op, resultType, laneResults);
@@ -373,15 +330,18 @@ struct VecTernaryOpLowering : CIRToCorePattern<cir::VecTernaryOp> {
     auto boolType = cir::BoolType::get(rewriter.getContext());
     return replaceLanewise(
         context, op, rewriter, [&](ValueRange operands) -> Value {
-          Value isTrue = cir::CastOp::create(
-              rewriter, loc, boolType, cir::CastKind::int_to_bool, operands[0]);
+          Value isTrue = operands[0];
+          if (isTrue.getType() != boolType)
+            isTrue = cir::CastOp::create(rewriter, loc, boolType,
+                                         cir::CastKind::int_to_bool, isTrue);
           return cir::SelectOp::create(rewriter, loc, isTrue, operands[1],
                                        operands[2]);
         });
   }
 };
 
-/// Vector comparisons yield all ones in the lanes where they hold.
+/// Vector comparisons yield all ones in the lanes where they hold, or `true`
+/// if their operands are `bool` vectors.
 template <typename SourceOp, typename ScalarOp>
 struct VecCmpOpLowering : CIRToCorePattern<SourceOp> {
   using CIRToCorePattern<SourceOp>::CIRToCorePattern;
@@ -391,8 +351,14 @@ struct VecCmpOpLowering : CIRToCorePattern<SourceOp> {
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
     Type resultType = op.getType();
-    auto laneType = dyn_cast<cir::IntType>(
-        cast<cir::VectorType>(resultType).getElementType());
+    Type elementType = cast<cir::VectorType>(resultType).getElementType();
+    if (isa<cir::BoolType>(elementType))
+      return replaceLanewise(
+          this->context, op, rewriter, [&](ValueRange operands) -> Value {
+            return ScalarOp::create(rewriter, loc, op.getKind(), operands[0],
+                                    operands[1]);
+          });
+    auto laneType = dyn_cast<cir::IntType>(elementType);
     if (!laneType)
       return unsupported(loc, "vector comparison to " + describe(resultType));
     APInt allOnes = APInt::getAllOnes(laneType.getWidth());
@@ -408,6 +374,59 @@ struct VecCmpOpLowering : CIRToCorePattern<SourceOp> {
           return cir::SelectOp::create(rewriter, loc, holds, whenTrue,
                                        whenFalse);
         });
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// Reductions
+//===----------------------------------------------------------------------===//
+
+SmallVector<Value> extractLanes(OpBuilder &builder, Location loc,
+                                Value vector) {
+  uint64_t count = cast<cir::VectorType>(vector.getType()).getFixedSize();
+  return llvm::map_to_vector(llvm::seq(count), [&](uint64_t lane) {
+    return extractLane(builder, loc, vector, lane);
+  });
+}
+
+/// Combines the lanes of the input from the first to the last. `BoolOp` does to
+/// `bool` lanes what `ScalarOp` does to one-bit integers.
+template <typename SourceOp, typename ScalarOp, typename BoolOp = ScalarOp>
+struct VecReduceOpLowering : CIRToCorePattern<SourceOp> {
+  using CIRToCorePattern<SourceOp>::CIRToCorePattern;
+
+  LogicalResult
+  matchAndRewrite(SourceOp op, typename SourceOp::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    if (failed(getLaneLayout(this->context, op.getInput().getType(), loc)))
+      return failure();
+    bool isBool = isa<cir::BoolType>(op.getType());
+    SmallVector<Value> lanes = extractLanes(rewriter, loc, op.getInput());
+    Value reduced = lanes.front();
+    for (Value lane : ArrayRef(lanes).drop_front())
+      reduced = isBool ? Value(BoolOp::create(rewriter, loc, reduced, lane))
+                       : Value(ScalarOp::create(rewriter, loc, reduced, lane));
+    rewriter.replaceOp(op, reduced);
+    return success();
+  }
+};
+
+template <typename SourceOp, typename ScalarOp>
+struct VecAccumulateOpLowering : CIRToCorePattern<SourceOp> {
+  using CIRToCorePattern<SourceOp>::CIRToCorePattern;
+
+  LogicalResult
+  matchAndRewrite(SourceOp op, typename SourceOp::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    if (failed(getLaneLayout(this->context, op.getInput().getType(), loc)))
+      return failure();
+    Value accumulated = op.getAccumulator();
+    for (Value lane : extractLanes(rewriter, loc, op.getInput()))
+      accumulated = ScalarOp::create(rewriter, loc, accumulated, lane);
+    rewriter.replaceOp(op, accumulated);
+    return success();
   }
 };
 
@@ -504,7 +523,23 @@ void populateCIRConvertVectorsPatterns(ConversionContext &context,
                VecCmpOpLowering<cir::VecCmpOp, cir::CmpOp>,
                VecCmpOpLowering<cir::VecFCmpOp, cir::FCmpOp>>(context,
                                                               mlirContext);
-  patterns.add<VectorCastOpLowering>(context, mlirContext, vectorBenefit);
+  patterns
+      .add<VecReduceOpLowering<cir::VecReduceAddOp, cir::AddOp, cir::XorOp>,
+           VecReduceOpLowering<cir::VecReduceMulOp, cir::MulOp, cir::AndOp>,
+           VecReduceOpLowering<cir::VecReduceAndOp, cir::AndOp>,
+           VecReduceOpLowering<cir::VecReduceOrOp, cir::OrOp>,
+           VecReduceOpLowering<cir::VecReduceXorOp, cir::XorOp>,
+           VecReduceOpLowering<cir::VecReduceSMaxOp, cir::MaxOp>,
+           VecReduceOpLowering<cir::VecReduceSMinOp, cir::MinOp>,
+           VecReduceOpLowering<cir::VecReduceUMaxOp, cir::MaxOp, cir::OrOp>,
+           VecReduceOpLowering<cir::VecReduceUMinOp, cir::MinOp, cir::AndOp>,
+           VecReduceOpLowering<cir::VecReduceFMaxOp, cir::FMaxNumOp>,
+           VecReduceOpLowering<cir::VecReduceFMinOp, cir::FMinNumOp>,
+           VecAccumulateOpLowering<cir::VecReduceFAddOp, cir::FAddOp>,
+           VecAccumulateOpLowering<cir::VecReduceFMulOp, cir::FMulOp>>(
+          context, mlirContext);
+  patterns.add<VectorCastOpLowering, BoolVectorConstantOpLowering>(
+      context, mlirContext, vectorBenefit);
 
   addElementwisePatterns<cir::AddOp, cir::SubOp, cir::MulOp, cir::DivOp,
                          cir::RemOp, cir::AndOp, cir::OrOp, cir::XorOp,

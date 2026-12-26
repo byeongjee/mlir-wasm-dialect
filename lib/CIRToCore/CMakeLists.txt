@@ -33,6 +33,7 @@ add_mlir_dialect_library(
   ConversionPatterns/LibraryCalls.cpp
   ConversionPatterns/MemoryAccess.cpp
   ConversionPatterns/PassedValues.cpp
+  ConversionPatterns/VectorLanes.cpp
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/CIRToCore
   DEPENDS
