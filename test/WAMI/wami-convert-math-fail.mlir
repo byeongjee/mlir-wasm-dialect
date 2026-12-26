@@ -1,8 +1,8 @@
 // RUN: not wasm-opt %s --wami-convert-math 2>&1 | FileCheck %s
 
-func.func @unsupported_math(%x: f32) -> f32 {
-  %y = math.exp %x : f32
-  return %y : f32
+func.func @unsupported_math(%x: i32) -> i32 {
+  %y = math.ipowi %x, %x : i32
+  return %y : i32
 }
 
-// CHECK: failed to legalize operation 'math.exp'
+// CHECK: failed to legalize operation 'math.ipowi'

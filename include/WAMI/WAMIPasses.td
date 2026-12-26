@@ -22,10 +22,15 @@ def WAMIConvertArith : Pass<"wami-convert-arith", "ModuleOp"> {
     This pass converts operations from the MLIR Arith dialect to the
     upstream WasmSSA dialect. This is the first step in the WAMI
     compilation pipeline for targeting WebAssembly.
+
+    `i1` values are held as 0 or 1 in an `i32`. `arith.remf` becomes a call to
+    the C library function `fmod`/`fmodf`, and `ub.poison` becomes a zero
+    constant.
   }];
   let dependentDialects = [
     "wasmssa::WasmSSADialect",
     "arith::ArithDialect",
+    "func::FuncDialect",
     "wami::WAMIDialect"
   ];
 }
@@ -33,15 +38,23 @@ def WAMIConvertArith : Pass<"wami-convert-arith", "ModuleOp"> {
 def WAMIConvertMath : Pass<"wami-convert-math", "ModuleOp"> {
   let summary = "Convert Math dialect to WasmSSA dialect";
   let description = [{
-    This pass converts supported operations from the MLIR Math dialect to the
-    upstream WasmSSA dialect. In this iteration, it lowers:
-    - math.sqrt -> wasmssa.sqrt
+    This pass converts operations from the MLIR Math dialect on `f32`/`f64`
+    and `i32`/`i64` to the upstream WasmSSA dialect:
+    - `sqrt`, `absf`, `ceil`, `floor`, `trunc`, `roundeven`, `copysign`,
+      `ctlz`, `cttz`, `ctpop` map to the WebAssembly instruction of the same
+      meaning.
+    - `absi`, `isnan`, `isinf`, `isfinite` expand to a few instructions.
+    - `fma`, `round`, `powf`, `atan2` and the exponential, logarithmic,
+      trigonometric and hyperbolic functions become calls to the C library
+      function of the same name (`fma`/`fmaf`, ...), declared as an external
+      function when the module does not declare it yet.
 
-    Unsupported math operations are rejected to keep the pipeline behavior
-    deterministic.
+    Any other math operation is rejected.
   }];
   let dependentDialects = [
     "wasmssa::WasmSSADialect",
+    "wami::WAMIDialect",
+    "func::FuncDialect",
     "math::MathDialect"
   ];
 }
@@ -51,10 +64,14 @@ def WAMIConvertFunc : Pass<"wami-convert-func", "ModuleOp"> {
   let description = [{
     This pass converts operations from the MLIR Func dialect to the
     upstream WasmSSA dialect. It handles function definitions, calls,
-    and returns.
+    and returns. A function without a body becomes a function import that a
+    linker resolves in a relocatable object. A function-terminating
+    `ub.unreachable` becomes `wami.trap` followed by a return that is never
+    executed.
   }];
   let dependentDialects = [
     "wasmssa::WasmSSADialect",
+    "wami::WAMIDialect",
     "func::FuncDialect"
   ];
 }
@@ -63,12 +80,13 @@ def WAMIConvertScf : Pass<"wami-convert-scf", "ModuleOp"> {
   let summary = "Convert SCF dialect to WasmSSA dialect";
   let description = [{
     This pass converts operations from the MLIR SCF (Structured Control Flow)
-    dialect to the upstream WasmSSA dialect. It handles if, for, and while
-    loops using direct structured control flow mapping without a relooper
-    algorithm.
+    dialect to the upstream WasmSSA dialect. It handles if, for, while,
+    index_switch and single-block execute_region using direct structured
+    control flow mapping without a relooper algorithm.
   }];
   let dependentDialects = [
     "wasmssa::WasmSSADialect",
+    "arith::ArithDialect",
     "scf::SCFDialect"
   ];
 }

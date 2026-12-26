@@ -26,6 +26,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/WasmSSA/IR/WasmSSA.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/PatternMatch.h"
@@ -58,6 +59,45 @@ static void markAllDialectsLegal(ConversionTarget &target) {
   target.addLegalOp<UnrealizedConversionCastOp>();
 }
 
+static bool hasWasmRepresentation(Type type) {
+  if (auto integerType = dyn_cast<IntegerType>(type))
+    return integerType.getWidth() <= 64;
+  if (auto floatType = dyn_cast<FloatType>(type))
+    return floatType.isF32() || floatType.isF64();
+  return true;
+}
+
+static Type findTypeWithoutWasmRepresentation(Operation *op) {
+  SmallVector<Type> types(op->getOperandTypes());
+  llvm::append_range(types, op->getResultTypes());
+  for (Region &region : op->getRegions())
+    for (Block &block : region)
+      llvm::append_range(types, block.getArgumentTypes());
+  if (auto function = dyn_cast<func::FuncOp>(op)) {
+    llvm::append_range(types, function.getFunctionType().getInputs());
+    llvm::append_range(types, function.getFunctionType().getResults());
+  }
+  auto unrepresentable = llvm::find_if_not(types, hasWasmRepresentation);
+  return unrepresentable == types.end() ? Type() : *unrepresentable;
+}
+
+/// The type converter maps every integer to i32 or i64 and has no mapping for
+/// floats other than f32 and f64, so wider scalars would be truncated or crash
+/// the patterns. They must be expanded before any wami-convert-* pass.
+static LogicalResult rejectScalarsWithoutWasmRepresentation(ModuleOp module) {
+  LogicalResult status = success();
+  module.walk([&](Operation *op) {
+    Type type = findTypeWithoutWasmRepresentation(op);
+    if (!type)
+      return;
+    op->emitError() << "type " << type
+                    << " has no WebAssembly representation; expand it before "
+                       "the WAMI conversion";
+    status = failure();
+  });
+  return status;
+}
+
 //===----------------------------------------------------------------------===//
 // WAMIConvertArith Pass
 //===----------------------------------------------------------------------===//
@@ -68,12 +108,15 @@ public:
 
   void runOnOperation() final {
     auto module = getOperation();
+    if (failed(rejectScalarsWithoutWasmRepresentation(module)))
+      return signalPassFailure();
     MLIRContext *context = module.getContext();
     WAMITypeConverter typeConverter(context);
     ConversionTarget target(*context);
 
     markAllDialectsLegal(target);
     target.addIllegalDialect<arith::ArithDialect>();
+    target.addIllegalOp<ub::PoisonOp>();
 
     RewritePatternSet patterns(context);
     populateWAMIConvertArithPatterns(typeConverter, patterns);
@@ -94,6 +137,8 @@ public:
 
   void runOnOperation() final {
     auto module = getOperation();
+    if (failed(rejectScalarsWithoutWasmRepresentation(module)))
+      return signalPassFailure();
     MLIRContext *context = module.getContext();
     WAMITypeConverter typeConverter(context);
     ConversionTarget target(*context);
@@ -120,12 +165,15 @@ public:
 
   void runOnOperation() final {
     auto module = getOperation();
+    if (failed(rejectScalarsWithoutWasmRepresentation(module)))
+      return signalPassFailure();
     MLIRContext *context = module.getContext();
     WAMITypeConverter typeConverter(context);
     ConversionTarget target(*context);
 
     markAllDialectsLegal(target);
     target.addIllegalDialect<func::FuncDialect>();
+    target.addIllegalOp<ub::UnreachableOp>();
 
     RewritePatternSet patterns(context);
     populateWAMIConvertFuncPatterns(typeConverter, patterns);
@@ -146,6 +194,8 @@ public:
 
   void runOnOperation() final {
     auto module = getOperation();
+    if (failed(rejectScalarsWithoutWasmRepresentation(module)))
+      return signalPassFailure();
     MLIRContext *context = module.getContext();
     WAMITypeConverter typeConverter(context);
     ConversionTarget target(*context);
@@ -173,6 +223,8 @@ public:
 
   void runOnOperation() final {
     auto module = getOperation();
+    if (failed(rejectScalarsWithoutWasmRepresentation(module)))
+      return signalPassFailure();
     MLIRContext *context = module.getContext();
     WAMITypeConverter typeConverter(context);
     ConversionTarget target(*context);
@@ -203,6 +255,8 @@ public:
 
   void runOnOperation() final {
     auto module = getOperation();
+    if (failed(rejectScalarsWithoutWasmRepresentation(module)))
+      return signalPassFailure();
     MLIRContext *context = module.getContext();
     WAMITypeConverter typeConverter(context);
     ConversionTarget target(*context);
@@ -220,6 +274,7 @@ public:
     target.addIllegalDialect<func::FuncDialect>();
     target.addIllegalDialect<scf::SCFDialect>();
     target.addIllegalDialect<memref::MemRefDialect>();
+    target.addIllegalOp<ub::PoisonOp, ub::UnreachableOp>();
 
     // Allow unrealized conversion casts for type mismatches
     target.addLegalOp<UnrealizedConversionCastOp>();

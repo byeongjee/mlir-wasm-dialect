@@ -270,7 +270,9 @@ func.func @test_cmpf_oeq(%arg0: f32, %arg1: f32) -> i32 {
 
 // CHECK-LABEL: func @test_cmpf_one
 func.func @test_cmpf_one(%arg0: f32, %arg1: f32) -> i32 {
-  // CHECK: wasmssa.ne %{{.*}} %{{.*}} : f32 -> i32
+  // CHECK: %[[LT:.*]] = wasmssa.lt %{{.*}} %{{.*}} : f32 -> i32
+  // CHECK: %[[GT:.*]] = wasmssa.gt %{{.*}} %{{.*}} : f32 -> i32
+  // CHECK: wasmssa.or %[[LT]] %[[GT]] : i32
   %0 = arith.cmpf one, %arg0, %arg1 : f32
   %1 = arith.extui %0 : i1 to i32
   return %1 : i32
