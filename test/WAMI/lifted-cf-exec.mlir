@@ -1,11 +1,11 @@
 // REQUIRES: wabt, wasm_interp
 // RUN: mlir-opt %s --lift-cf-to-scf --canonicalize \
-// RUN:   | wasm-opt --wami-convert-scf --wami-convert-arith --wami-convert-func --reconcile-unrealized-casts --convert-to-wasmstack --verify-wasmstack \
+// RUN:   | wasm-opt --scf-index-switch-to-if --wami-convert-scf --wami-convert-arith --wami-convert-func --reconcile-unrealized-casts --convert-to-wasmstack --verify-wasmstack \
 // RUN:   | wasm-emit --mlir-to-wasm -o %t.wasm
 // RUN: wasm-validate %t.wasm
 // RUN: wasm-interp %t.wasm --run-all-exports | FileCheck %s
 // RUN: mlir-opt %s --lift-cf-to-scf --canonicalize \
-// RUN:   | wasm-opt --wami-convert-all --convert-to-wasmstack --verify-wasmstack \
+// RUN:   | wasm-opt --scf-index-switch-to-if --wami-convert-all --convert-to-wasmstack --verify-wasmstack \
 // RUN:   | wasm-emit --mlir-to-wasm -o %t.all.wasm
 // RUN: wasm-interp %t.all.wasm --run-all-exports | FileCheck %s
 

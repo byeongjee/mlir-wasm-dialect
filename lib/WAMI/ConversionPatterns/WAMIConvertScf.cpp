@@ -634,93 +634,6 @@ private:
 };
 
 //===----------------------------------------------------------------------===//
-// IndexSwitchOp Lowering
-//===----------------------------------------------------------------------===//
-
-/// Rewrites scf.index_switch into a chain of scf.if ops, one equality test per
-/// case with the default region innermost. The scf.if ops are legalized by
-/// IfOpLowering afterwards.
-///
-/// `index` is 32 bits wide on wasm32. A selector produced by
-/// `arith.index_castui` of a wider integer (the form lift-cf-to-scf emits for
-/// cf.switch) is therefore compared in its original integer type; comparing
-/// the truncated index would let distinct 64-bit values select the same case.
-struct IndexSwitchOpLowering : public OpConversionPattern<scf::IndexSwitchOp> {
-  using OpConversionPattern<scf::IndexSwitchOp>::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(scf::IndexSwitchOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    Value selector = getUncastSelector(op);
-
-    Block *defaultBlock = &op.getDefaultBlock();
-    if (op.getNumCases() == 0) {
-      auto yield = cast<scf::YieldOp>(defaultBlock->getTerminator());
-      SmallVector<Value> yielded(yield.getOperands());
-      rewriter.eraseOp(yield);
-      rewriter.inlineBlockBefore(defaultBlock, op);
-      rewriter.replaceOp(op, yielded);
-      return success();
-    }
-
-    SmallVector<Value> results;
-    for (unsigned caseIndex = 0; caseIndex < op.getNumCases(); ++caseIndex) {
-      Value matches =
-          createCaseTest(rewriter, loc, selector, op.getCases()[caseIndex]);
-      auto ifOp = scf::IfOp::create(rewriter, loc, op.getResultTypes(), matches,
-                                    /*addThenBlock=*/true,
-                                    /*addElseBlock=*/true);
-      if (caseIndex == 0)
-        results.assign(ifOp.result_begin(), ifOp.result_end());
-      else
-        scf::YieldOp::create(rewriter, loc, ifOp.getResults());
-
-      Block *thenBlock = &ifOp.getThenRegion().front();
-      rewriter.inlineBlockBefore(&op.getCaseBlock(caseIndex), thenBlock,
-                                 thenBlock->end());
-      rewriter.setInsertionPointToEnd(&ifOp.getElseRegion().front());
-    }
-    Block *innermostElse = rewriter.getInsertionBlock();
-    rewriter.inlineBlockBefore(defaultBlock, innermostElse,
-                               innermostElse->end());
-
-    rewriter.replaceOp(op, results);
-    return success();
-  }
-
-private:
-  static Value getUncastSelector(scf::IndexSwitchOp op) {
-    Value selector = op.getArg();
-    auto cast = selector.getDefiningOp<arith::IndexCastUIOp>();
-    if (cast && isa<IntegerType>(cast.getIn().getType()))
-      return cast.getIn();
-    return selector;
-  }
-
-  static Value createCaseTest(OpBuilder &builder, Location loc, Value selector,
-                              int64_t caseValue) {
-    Type type = selector.getType();
-    if (isa<IndexType>(type)) {
-      Value caseConstant =
-          arith::ConstantIndexOp::create(builder, loc, caseValue);
-      return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
-                                   selector, caseConstant);
-    }
-    unsigned width = cast<IntegerType>(type).getWidth();
-    bool isRepresentable = width >= 64 || llvm::isUIntN(width, caseValue);
-    if (!isRepresentable)
-      return arith::ConstantIntOp::create(builder, loc, false, 1);
-    Value caseConstant = arith::ConstantOp::create(
-        builder, loc,
-        builder.getIntegerAttr(type, APInt(width, caseValue, /*isSigned=*/false,
-                                           /*implicitTrunc=*/true)));
-    return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
-                                 selector, caseConstant);
-  }
-};
-
-//===----------------------------------------------------------------------===//
 // ExecuteRegionOp Lowering
 //===----------------------------------------------------------------------===//
 
@@ -783,8 +696,7 @@ void populateWAMIConvertScfPatterns(TypeConverter &typeConverter,
                                     RewritePatternSet &patterns) {
   MLIRContext *context = patterns.getContext();
   patterns.add<IfOpLowering, ForOpLowering, WhileOpLowering, YieldOpLowering,
-               IndexSwitchOpLowering, ExecuteRegionOpLowering>(typeConverter,
-                                                               context);
+               ExecuteRegionOpLowering>(typeConverter, context);
 }
 
 } // namespace mlir::wami
