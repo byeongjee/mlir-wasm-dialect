@@ -1,5 +1,6 @@
 add_mlir_library(
   MLIRWasmStackBinaryEmitter
+  DataSegments.cpp
   IndexSpace.cpp
   LinkingOpcodeEmitter.cpp
   OpcodeEmitter.cpp

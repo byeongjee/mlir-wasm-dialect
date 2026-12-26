@@ -37,7 +37,8 @@ static Value loadEnvironment(OpBuilder &builder, Location loc,
                            builder.getStringAttr("private"), /*weak=*/false,
                            /*constant=*/false, /*retain=*/false,
                            /*external=*/true, IntegerAttr(), IntegerAttr(),
-                           StringAttr(), ArrayAttr(), FlatSymbolRefAttr());
+                           StringAttr(), StringAttr(), ArrayAttr(),
+                           FlatSymbolRefAttr());
   }
   Value address = wami::SymbolAddressOp::create(builder, loc, environmentName);
   return wami::LoadOp::create(builder, loc, builder.getI32Type(), address);

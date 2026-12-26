@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Support/DeepRecursion.h"
 #include "Target/WasmStack/WasmBinaryEmitter.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/InitAllTranslations.h"
@@ -44,5 +45,7 @@ int main(int argc, char **argv) {
         registry.insert<wasmstack::WasmStackDialect>();
       });
 
-  return failed(mlirTranslateMain(argc, argv, "WasmStack Binary Emitter"));
+  return runWithDeepRecursion([&] {
+    return failed(mlirTranslateMain(argc, argv, "WasmStack Binary Emitter"));
+  });
 }

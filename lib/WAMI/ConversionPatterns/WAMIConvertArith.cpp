@@ -464,10 +464,13 @@ struct CmpFOpLowering : public OpConversionPattern<arith::CmpFOp> {
     case arith::CmpFPredicate::ONE:
       result = lessOrGreater();
       break;
-    case arith::CmpFPredicate::ORD:
+    case arith::CmpFPredicate::ORD: {
+      Value lhsIsOrdered = isNotNaN(lhs);
+      Value rhsIsOrdered = isNotNaN(rhs);
       result =
-          wasmssa::AndOp::create(rewriter, loc, isNotNaN(lhs), isNotNaN(rhs));
+          wasmssa::AndOp::create(rewriter, loc, lhsIsOrdered, rhsIsOrdered);
       break;
+    }
     case arith::CmpFPredicate::UEQ:
       result = negate(lessOrGreater());
       break;
@@ -486,9 +489,12 @@ struct CmpFOpLowering : public OpConversionPattern<arith::CmpFOp> {
     case arith::CmpFPredicate::UNE:
       result = wasmssa::NeOp::create(rewriter, loc, i32Type, lhs, rhs);
       break;
-    case arith::CmpFPredicate::UNO:
-      result = wasmssa::OrOp::create(rewriter, loc, isNaN(lhs), isNaN(rhs));
+    case arith::CmpFPredicate::UNO: {
+      Value lhsIsNaN = isNaN(lhs);
+      Value rhsIsNaN = isNaN(rhs);
+      result = wasmssa::OrOp::create(rewriter, loc, lhsIsNaN, rhsIsNaN);
       break;
+    }
     }
     rewriter.replaceOp(op, result);
     return success();

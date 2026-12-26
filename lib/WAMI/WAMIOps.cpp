@@ -568,15 +568,16 @@ SmallVector<RelocationAttr> GlobalOp::getRelocationList() {
 }
 
 static bool describesObject(GlobalOp global) {
-  return global.getSize() || global.getAlignment() || global.getInitializer() ||
-         global.getRelocations() || global.getRetain();
+  return global.getSize() || global.getAlignment() || global.getSection() ||
+         global.getInitializer() || global.getRelocations() ||
+         global.getRetain();
 }
 
 static LogicalResult verifyGlobalDeclaration(GlobalOp global) {
   if (describesObject(global))
     return global.emitOpError(
-        "external declaration must not have size, alignment, initializer, "
-        "relocations or retain");
+        "external declaration must not have size, alignment, section, "
+        "initializer, relocations or retain");
   return success();
 }
 
@@ -584,7 +585,7 @@ static LogicalResult verifyGlobalAlias(GlobalOp global) {
   if (global.isDeclaration())
     return global.emitOpError("alias must not be external");
   if (describesObject(global))
-    return global.emitOpError("alias must not have size, alignment, "
+    return global.emitOpError("alias must not have size, alignment, section, "
                               "initializer, relocations or retain");
   return success();
 }
@@ -609,6 +610,8 @@ static LogicalResult verifyRelocationSlots(GlobalOp global, int64_t size) {
 static LogicalResult verifyGlobalDefinition(GlobalOp global) {
   if (!global.getSize() || !global.getAlignment())
     return global.emitOpError("definition requires 'size' and 'align'");
+  if (global.getSection() && global.getSection()->empty())
+    return global.emitOpError("section name must not be empty");
   int64_t size = *global.getSize();
 
   std::optional<StringRef> initializer = global.getInitializer();

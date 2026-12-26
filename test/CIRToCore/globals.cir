@@ -53,8 +53,14 @@ cir.global constant available_externally @inline_copy = #cir.int<1> : !s32i
 // CHECK: wami.global private @thread_local_variable size 4 align 4 initializer "\05\00\00\00"
 cir.global "private" internal tls_model = tls_dyn @thread_local_variable = #cir.int<5> : !s32i align(4)
 
-// CHECK: wami.global @in_a_section size 4 align 4 initializer "\07\00\00\00"
+// CHECK: wami.global @in_a_section size 4 align 4 section "mysection" initializer "\07\00\00\00"
 cir.global external @in_a_section = #cir.int<7> : !s32i align(4) section("mysection")
+
+// CHECK: wami.global @zero_in_a_section size 4 align 4 section "mysection"{{$}}
+cir.global external @zero_in_a_section = #cir.int<0> : !s32i align(4) section("mysection")
+
+// CHECK: wami.global private @declared_in_a_section external
+cir.global "private" external @declared_in_a_section : !s32i align(4) section("mysection")
 
 // `__attribute__((used))` symbols survive linking; the list itself is no object.
 // CHECK: wami.global private retain @used_variable size 4 align 4

@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Target/WasmStack/IndexSpace.h"
+#include "Target/WasmStack/DataSegments.h"
 #include "wasmstack/WasmStackOps.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -346,6 +347,28 @@ void IndexSpace::addSymbol(SymbolInfo symbol) {
   symbols.push_back(std::move(symbol));
 }
 
+namespace {
+
+struct DataLocation {
+  uint32_t segment = 0;
+  uint32_t offset = 0;
+};
+
+} // namespace
+
+static llvm::DenseMap<Operation *, DataLocation>
+locateData(ArrayRef<DataSegment> segments) {
+  llvm::DenseMap<Operation *, DataLocation> locations;
+  for (auto [index, segment] : llvm::enumerate(segments)) {
+    uint32_t segmentIndex = index;
+    if (segment.fixedData)
+      locations[segment.fixedData] = {segmentIndex, 0};
+    for (const PlacedDataObject &placed : segment.objects)
+      locations[placed.object] = {segmentIndex, placed.offset};
+  }
+  return locations;
+}
+
 void IndexSpace::buildSymbolTable(Operation *moduleOp) {
   symbols.clear();
   symbolIndexMap.clear();
@@ -431,24 +454,28 @@ void IndexSpace::buildSymbolTable(Operation *moduleOp) {
     addSymbol(std::move(sym));
   }
 
-  uint32_t segmentIndex = 0;
+  SmallVector<DataSegment> segments = collectDataSegments(moduleOp);
+  llvm::DenseMap<Operation *, DataLocation> locations = locateData(segments);
   for (Operation &op : body) {
     if (auto dataOp = dyn_cast<DataOp>(op)) {
+      uint32_t segment = locations.at(dataOp).segment;
       SymbolInfo sym;
       sym.kind = wasm::SymtabKind::Data;
-      sym.name = (".data." + llvm::Twine(segmentIndex)).str();
+      sym.name = segments[segment].name;
       sym.flags = wasm::WASM_SYMBOL_BINDING_LOCAL;
-      sym.segment = segmentIndex++;
+      sym.segment = segment;
       sym.size = dataOp.getData().size();
       addSymbol(std::move(sym));
     } else if (auto objectOp = dyn_cast<DataObjectOp>(op)) {
+      DataLocation location = locations.at(objectOp);
       SymbolInfo sym;
       sym.kind = wasm::SymtabKind::Data;
       sym.name = objectOp.getSymName().str();
       sym.flags = bindingFlags(objectOp.getLocal(), objectOp.getWeak());
       if (objectOp.getRetain())
         sym.flags |= wasm::WASM_SYMBOL_NO_STRIP;
-      sym.segment = segmentIndex++;
+      sym.segment = location.segment;
+      sym.offset = location.offset;
       sym.size = objectOp.getSize();
       addSymbol(std::move(sym));
     } else if (auto importOp = dyn_cast<DataImportOp>(op)) {

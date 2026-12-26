@@ -11,6 +11,7 @@
 #include "clang/CIR/InitAllDialects.h"
 #endif
 #include "Coro/CoroPasses.h"
+#include "Support/DeepRecursion.h"
 #include "Transforms/TransformsPasses.h"
 #include "WAMI/WAMIDialect.h"
 #include "WAMI/WAMIPasses.h"
@@ -59,6 +60,8 @@ int main(int argc, char **argv) {
   // will be *parsed* by the tool, not the one generated
   // registerAllDialects(registry);
 
-  return mlir::asMainReturnCode(
-      mlir::MlirOptMain(argc, argv, "Wasm optimizer driver\n", registry));
+  return mlir::runWithDeepRecursion([&] {
+    return mlir::asMainReturnCode(
+        mlir::MlirOptMain(argc, argv, "Wasm optimizer driver\n", registry));
+  });
 }

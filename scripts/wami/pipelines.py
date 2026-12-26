@@ -106,11 +106,11 @@ CIR_FLATTEN = (
 )
 
 # Flat ClangIR -> the core contract: func, arith, math, cf and ub with linear
-# memory expressed in the wami dialect. Dialect conversion never visits an
-# unreachable block, so none may be left to convert.
+# memory expressed in the wami dialect. The conversion erases unreachable blocks
+# itself: only after it has replaced label addresses by numbers may a block
+# whose label has its address taken disappear.
 CIR_TO_CORE = (
     *CIR_FLATTEN,
-    _ERASE_UNREACHABLE_BLOCKS,
     "convert-cir-to-core",
 )
 

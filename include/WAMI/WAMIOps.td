@@ -454,7 +454,8 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     Syntax:
     ```
     wami.global [private] [weak] [constant] [retain] @name
-        size N align A [initializer "<bytes>"] [relocations [...]]
+        size N align A [section "<name>"] [initializer "<bytes>"]
+        [relocations [...]]
     wami.global private [weak] [constant] @name external
     wami.global [private] [weak] [constant] @name alias @target
     ```
@@ -462,6 +463,10 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     Definition:
     * `size N` (bytes) and `align A` (attribute `alignment`, a power of two)
       are required.
+    * `section "<name>"` places the object in the named linker section (C
+      `__attribute__((section))`). The linker concatenates the objects of a
+      section and, if its name is a C identifier, defines `__start_<name>` and
+      `__stop_<name>` around them.
     * `initializer "<bytes>"` gives the initial contents and must hold exactly
       `size` bytes. Without it the object is zero-initialized.
     * `relocations [...]` lists the 4-byte slots of the initializer that hold
@@ -475,13 +480,14 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     * `retain`: the object must survive linker garbage collection.
 
     Declaration: `external` declares a data symbol defined in another object.
-    It has neither size, alignment, initializer, relocations nor `retain`, and
-    like every MLIR symbol declaration it must have `private` visibility.
+    It has neither size, alignment, section, initializer, relocations nor
+    `retain`, and like every MLIR symbol declaration it must have `private`
+    visibility.
 
     Alias: `alias @target` defines an additional symbol for the object that
     `@target` defines. `@target` must be a definition, not a declaration or
     another alias. The alias has its own binding (`private`, `weak`) but no
-    size, alignment, initializer, relocations or `retain` of its own.
+    size, alignment, section, initializer, relocations or `retain` of its own.
 
     Example:
     ```mlir
@@ -496,6 +502,8 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
           #wami.relocation<offset = 0, kind = function, symbol = @callback>,
           #wami.relocation<offset = 4, kind = data, symbol = @greeting,
                            addend = 2>]
+    wami.global private retain @entry size 4 align 4 section "registry"
+        initializer "\01\00\00\00"
     wami.global private @stdout external
     wami.global weak @counter_alias alias @counter
     ```
@@ -509,6 +517,7 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
     UnitAttr:$external,
     OptionalAttr<WAMI_ByteSizeAttr>:$size,
     OptionalAttr<WAMI_AlignmentAttr>:$alignment,
+    OptionalAttr<StrAttr>:$section,
     OptionalAttr<StrAttr>:$initializer,
     OptionalAttr<WAMI_RelocationArrayAttr>:$relocations,
     OptionalAttr<FlatSymbolRefAttr>:$aliasee
@@ -516,6 +525,7 @@ def WAMI_GlobalOp : WAMI_Op<"global", [
   let assemblyFormat = [{
     custom<GlobalHeader>($sym_visibility, $weak, $constant, $retain, $sym_name)
     (`external` $external^)? (`alias` $aliasee^)? (`size` $size^)? (`align` $alignment^)?
+    (`section` $section^)?
     (`initializer` $initializer^)? (`relocations` $relocations^)? attr-dict
   }];
   let hasVerifier = 1;

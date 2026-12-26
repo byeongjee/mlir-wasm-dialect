@@ -69,8 +69,9 @@ struct ClrsbOpLowering : IntegerPattern<cir::BitClrsbOp> {
                 OpBuilder &builder) const final {
     ScalarBuilder scalars(builder, op.getLoc());
     Value input = adaptor.getInput();
-    Value magnitude =
-        scalars.select(scalars.isNegative(input), scalars.bitNot(input), input);
+    Value isNegative = scalars.isNegative(input);
+    Value complement = scalars.bitNot(input);
+    Value magnitude = scalars.select(isNegative, complement, input);
     Value leadingZeros =
         math::CountLeadingZerosOp::create(builder, op.getLoc(), magnitude);
     return scalars.sub(leadingZeros, scalars.constantLike(input, 1));
@@ -213,8 +214,9 @@ struct CheckedAdd {
     Value sum = scalars.add(lhs, rhs);
     if (!isSigned)
       return {sum, scalars.unsignedLess(sum, lhs)};
-    Value signChanged =
-        scalars.bitAnd(scalars.bitXor(lhs, sum), scalars.bitXor(rhs, sum));
+    Value lhsSignChanged = scalars.bitXor(lhs, sum);
+    Value rhsSignChanged = scalars.bitXor(rhs, sum);
+    Value signChanged = scalars.bitAnd(lhsSignChanged, rhsSignChanged);
     return {sum, scalars.isNegative(signChanged)};
   }
 };
@@ -233,8 +235,9 @@ struct CheckedSub {
     Value difference = scalars.sub(lhs, rhs);
     if (!isSigned)
       return {difference, scalars.unsignedLess(lhs, rhs)};
-    Value signChanged = scalars.bitAnd(scalars.bitXor(lhs, rhs),
-                                       scalars.bitXor(lhs, difference));
+    Value signsDiffer = scalars.bitXor(lhs, rhs);
+    Value lhsSignChanged = scalars.bitXor(lhs, difference);
+    Value signChanged = scalars.bitAnd(signsDiffer, lhsSignChanged);
     return {difference, scalars.isNegative(signChanged)};
   }
 };
@@ -260,9 +263,9 @@ private:
                                        Value lhs, Value rhs, bool isSigned) {
     ScalarBuilder scalars(builder, loc);
     unsigned width = ScalarBuilder::widthOf(lhs);
-    Value exact =
-        scalars.mul(resizeInteger(builder, loc, lhs, 2 * width, isSigned),
-                    resizeInteger(builder, loc, rhs, 2 * width, isSigned));
+    Value wideLhs = resizeInteger(builder, loc, lhs, 2 * width, isSigned);
+    Value wideRhs = resizeInteger(builder, loc, rhs, 2 * width, isSigned);
+    Value exact = scalars.mul(wideLhs, wideRhs);
     Value wrapped = resizeInteger(builder, loc, exact, width, isSigned);
     Value extended = resizeInteger(builder, loc, wrapped, 2 * width, isSigned);
     return {wrapped, scalars.notEqual(extended, exact)};
@@ -289,8 +292,9 @@ private:
     divisor = scalars.select(isMinusOne, one, divisor);
     Value quotient = arith::DivSIOp::create(builder, loc, product, divisor);
     Value minimum = scalars.constant(APInt::getSignedMinValue(width));
-    Value overflow = scalars.select(isMinusOne, scalars.equal(rhs, minimum),
-                                    scalars.notEqual(quotient, rhs));
+    Value negationOverflows = scalars.equal(rhs, minimum);
+    Value isInexact = scalars.notEqual(quotient, rhs);
+    Value overflow = scalars.select(isMinusOne, negationOverflows, isInexact);
     return {product, scalars.select(isZero, never, overflow)};
   }
 };
@@ -329,11 +333,12 @@ struct OverflowOpLowering : CIRToCorePattern<SourceOp> {
       return unsupported(loc, "overflow check that needs " + Twine(width) +
                                   "-bit arithmetic");
 
-    CheckedResult checked = CheckedOp::create(
-        rewriter, loc,
-        resizeInteger(rewriter, loc, adaptor.getLhs(), width, operandSigned),
-        resizeInteger(rewriter, loc, adaptor.getRhs(), width, operandSigned),
-        isSigned);
+    Value lhs =
+        resizeInteger(rewriter, loc, adaptor.getLhs(), width, operandSigned);
+    Value rhs =
+        resizeInteger(rewriter, loc, adaptor.getRhs(), width, operandSigned);
+    CheckedResult checked =
+        CheckedOp::create(rewriter, loc, lhs, rhs, isSigned);
     Value result = resizeInteger(rewriter, loc, checked.wrapped, resultWidth,
                                  /*signExtend=*/false);
     Value overflow = checked.overflow;
@@ -353,11 +358,11 @@ private:
   /// unsigned result of the same width lacks the negative values only.
   static CheckedResult computeExactly(OpBuilder &builder, Location loc,
                                       Value lhs, Value rhs) {
-    Value exact = CheckedOp::createWrapped(
-        builder, loc,
-        resizeInteger(builder, loc, lhs, maxIntegerWidth, /*signExtend=*/true),
-        resizeInteger(builder, loc, rhs, maxIntegerWidth,
-                      /*signExtend=*/true));
+    Value wideLhs = resizeInteger(builder, loc, lhs, maxIntegerWidth,
+                                  /*signExtend=*/true);
+    Value wideRhs = resizeInteger(builder, loc, rhs, maxIntegerWidth,
+                                  /*signExtend=*/true);
+    Value exact = CheckedOp::createWrapped(builder, loc, wideLhs, wideRhs);
     return {exact, ScalarBuilder(builder, loc).isNegative(exact)};
   }
 };
@@ -376,13 +381,15 @@ struct SaturatingOpLowering : IntegerPattern<SourceOp> {
     CheckedResult checked =
         CheckedOp::create(builder, loc, lhs, adaptor.getRhs(), isSigned);
     Value limit;
-    if (isSigned)
-      limit = scalars.select(scalars.isNegative(lhs),
-                             scalars.constant(APInt::getSignedMinValue(width)),
-                             scalars.constant(APInt::getSignedMaxValue(width)));
-    else
+    if (isSigned) {
+      Value isNegative = scalars.isNegative(lhs);
+      Value minimum = scalars.constant(APInt::getSignedMinValue(width));
+      Value maximum = scalars.constant(APInt::getSignedMaxValue(width));
+      limit = scalars.select(isNegative, minimum, maximum);
+    } else {
       limit = unsignedLimitIsMaximum ? scalars.allOnesLike(lhs)
                                      : scalars.constantLike(lhs, 0);
+    }
     return scalars.select(checked.overflow, limit, checked.wrapped);
   }
 };

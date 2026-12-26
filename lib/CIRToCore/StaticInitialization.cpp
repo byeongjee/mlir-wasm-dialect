@@ -136,7 +136,7 @@ StaticInitializationLowering::declareExitRegistration(Location loc) {
   symbols.insert(wami::GlobalOp::create(
       builder, loc, dsoHandleName, builder.getStringAttr("private"),
       /*weak=*/true, /*constant=*/true, /*retain=*/false, /*external=*/true,
-      IntegerAttr(), IntegerAttr(), StringAttr(), ArrayAttr(),
+      IntegerAttr(), IntegerAttr(), StringAttr(), StringAttr(), ArrayAttr(),
       FlatSymbolRefAttr()));
   return success();
 }

@@ -114,9 +114,10 @@ struct ExpandCopySign : OpConversionPattern<math::CopySignOp> {
     WordBuilder words(rewriter, op.getLoc());
     WordPair magnitude = asWordPair(adaptor.getLhs());
     WordPair sign = asWordPair(adaptor.getRhs());
-    Value hi = words.bitOr(
-        words.bitAnd(magnitude.hi, words.constant(magnitudeOfHighWord)),
-        words.bitAnd(sign.hi, words.constant(signBitOfHighWord)));
+    Value magnitudeBits =
+        words.bitAnd(magnitude.hi, words.constant(magnitudeOfHighWord));
+    Value signBit = words.bitAnd(sign.hi, words.constant(signBitOfHighWord));
+    Value hi = words.bitOr(magnitudeBits, signBit);
     return replaceWithPair(rewriter, op, WordPair{magnitude.lo, hi});
   }
 };
@@ -320,8 +321,9 @@ WordPair wordsOfI128(WordBuilder &words, Value value) {
 
 Value i128FromWords(WordBuilder &words, WordPair value) {
   Type i128 = words.getBuilder().getIntegerType(pairBits);
-  return words.bitOr(words.shl(words.zeroExtend(value.hi, i128), wordBits),
-                     words.zeroExtend(value.lo, i128));
+  Value highBits = words.shl(words.zeroExtend(value.hi, i128), wordBits);
+  Value lowBits = words.zeroExtend(value.lo, i128);
+  return words.bitOr(highBits, lowBits);
 }
 
 template <typename Op, Signedness signedness>
@@ -415,8 +417,9 @@ Value magnitudeOfHigh(WordBuilder &words, WordPair value) {
 
 Value compareWithInfinityHigh(WordBuilder &words,
                               arith::CmpIPredicate predicate, WordPair value) {
-  return words.cmp(predicate, magnitudeOfHigh(words, value),
-                   words.constant(exponentOfHighWord));
+  Value magnitude = magnitudeOfHigh(words, value);
+  Value infinity = words.constant(exponentOfHighWord);
+  return words.cmp(predicate, magnitude, infinity);
 }
 
 Value compareLowWithZero(WordBuilder &words, arith::CmpIPredicate predicate,
@@ -433,13 +436,12 @@ struct ExpandIsNaN : OpConversionPattern<math::IsNaNOp> {
     using P = arith::CmpIPredicate;
     WordBuilder words(rewriter, op.getLoc());
     WordPair value = asWordPair(adaptor.getOperand());
-    Value payloadInLow =
-        words.bitAnd(compareWithInfinityHigh(words, P::eq, value),
-                     compareLowWithZero(words, P::ne, value));
-    return replaceWithValue(
-        rewriter, op,
-        words.bitOr(compareWithInfinityHigh(words, P::ugt, value),
-                    payloadInLow));
+    Value hasMaximumExponentOnly = compareWithInfinityHigh(words, P::eq, value);
+    Value lowIsNonzero = compareLowWithZero(words, P::ne, value);
+    Value payloadInLow = words.bitAnd(hasMaximumExponentOnly, lowIsNonzero);
+    Value payloadInHigh = compareWithInfinityHigh(words, P::ugt, value);
+    return replaceWithValue(rewriter, op,
+                            words.bitOr(payloadInHigh, payloadInLow));
   }
 };
 
@@ -452,10 +454,10 @@ struct ExpandIsInf : OpConversionPattern<math::IsInfOp> {
     using P = arith::CmpIPredicate;
     WordBuilder words(rewriter, op.getLoc());
     WordPair value = asWordPair(adaptor.getOperand());
-    return replaceWithValue(
-        rewriter, op,
-        words.bitAnd(compareWithInfinityHigh(words, P::eq, value),
-                     compareLowWithZero(words, P::eq, value)));
+    Value highIsInfinite = compareWithInfinityHigh(words, P::eq, value);
+    Value lowIsZero = compareLowWithZero(words, P::eq, value);
+    return replaceWithValue(rewriter, op,
+                            words.bitAnd(highIsInfinite, lowIsZero));
   }
 };
 

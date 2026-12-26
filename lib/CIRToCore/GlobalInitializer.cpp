@@ -341,6 +341,8 @@ void createGlobalDefinition(OpBuilder &builder, Location loc,
       properties.isWeak, properties.isConstant, properties.isRetained,
       /*external=*/false, builder.getI64IntegerAttr(initializer.bytes.size()),
       builder.getI64IntegerAttr(properties.alignment),
+      properties.section.empty() ? StringAttr()
+                                 : builder.getStringAttr(properties.section),
       isZero ? StringAttr() : builder.getStringAttr(initializer.bytes),
       initializer.relocations.empty() ? ArrayAttr()
                                       : createRelocations(builder, initializer),
