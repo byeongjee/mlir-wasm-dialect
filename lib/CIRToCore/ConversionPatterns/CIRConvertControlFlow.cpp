@@ -16,6 +16,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertControlFlow.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
 #include "CIRToCore/ConversionPatterns/MemoryAccess.h"
+#include "CIRToCore/ConversionPatterns/PassedValues.h"
 #include "WAMI/WAMIOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -95,23 +96,14 @@ struct ReturnOpLowering : CIRToCorePattern<cir::ReturnOp> {
     Location loc = op.getLoc();
 
     SmallVector<Value> returned;
-    switch (result.kind) {
-    case PassingKind::Ignore:
-      break;
-    case PassingKind::Direct:
-    case PassingKind::Extend:
-      returned.push_back(
-          createPassedValue(rewriter, loc, result, adaptor.getInput().front()));
-      break;
-    case PassingKind::SRet:
+    if (signature.returnsThroughPointer()) {
       if (failed(storeValue(context, rewriter, loc, result.sourceType,
                             adaptor.getInput().front(),
                             function.getArgument(0))))
         return failure();
-      break;
-    case PassingKind::Indirect:
-    case PassingKind::Expand:
-      return unsupported(loc, "return of " + describe(result.sourceType));
+    } else if (result.kind != PassingKind::Ignore) {
+      returned.push_back(createPassedValue(context, rewriter, loc, result,
+                                           adaptor.getInput().front()));
     }
     rewriter.replaceOpWithNewOp<func::ReturnOp>(op, returned);
     return success();

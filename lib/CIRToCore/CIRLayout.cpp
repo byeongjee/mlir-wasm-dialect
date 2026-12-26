@@ -55,6 +55,14 @@ uint64_t CIRLayout::computeAlignOf(Type type) {
   return alignment;
 }
 
+bool CIRLayout::isTransparentUnion(cir::RecordType record) const {
+  if (!record.isUnion() || !record.getName())
+    return false;
+  cir::RecordLayoutAttr recordLayout =
+      cir::tryGetRecordLayout(module, record.getName());
+  return recordLayout && recordLayout.getTransparentUnion();
+}
+
 uint64_t CIRLayout::memberOffset(cir::RecordType record, unsigned memberIndex) {
   SmallVector<uint64_t> &offsets = memberOffsets[record];
   if (offsets.empty())

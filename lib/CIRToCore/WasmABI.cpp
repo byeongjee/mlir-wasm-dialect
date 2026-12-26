@@ -15,6 +15,7 @@
 #include "CIRToCore/WasmABI.h"
 #include "CIRToCore/CIRToCoreTypeConverter.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
+#include "CIRToCore/RecordABI.h"
 
 namespace mlir::cirtocore {
 
@@ -41,9 +42,6 @@ FailureOr<ValuePassing> WasmABI::classifyScalar(Type type, Location loc) const {
     return ValuePassing{kind, type, IntegerType::get(context, carrierWidth),
                         integer.isSigned()};
   }
-  if (isAggregateType(type))
-    return unsupported(loc, "passing " + describe(type) +
-                                " by value (aggregate ABI not implemented)");
   Type converted = typeConverter.convertType(type);
   if (!converted)
     return unsupported(loc,
@@ -51,9 +49,62 @@ FailureOr<ValuePassing> WasmABI::classifyScalar(Type type, Location loc) const {
   return ValuePassing{PassingKind::Direct, type, converted, false};
 }
 
+/// Returns the type of the access that covers a scalar of type `element`,
+/// which has the size of an integer or floating-point wami access.
+static Type getMemoryType(Type element, Type abiType, uint64_t size) {
+  if (isa<IntegerType>(abiType))
+    return IntegerType::get(element.getContext(), size * 8);
+  return abiType;
+}
+
+FailureOr<ValuePassing>
+WasmABI::classifyUnwrapped(Type sourceType, Type element, Location loc) const {
+  FailureOr<ValuePassing> passing = classifyScalar(element, loc);
+  if (failed(passing))
+    return failure();
+  passing->kind = PassingKind::Unwrap;
+  passing->sourceType = sourceType;
+  passing->memoryType =
+      getMemoryType(element, passing->abiType, layout.sizeOf(element));
+  return passing;
+}
+
+FailureOr<ValuePassing>
+WasmABI::classifyObject(Type sourceType, Type viewedType, Location loc) const {
+  if (!isAggregateType(viewedType))
+    return classifyUnwrapped(sourceType, viewedType, loc);
+  if (auto record = dyn_cast<cir::RecordType>(viewedType)) {
+    // C allows incomplete types only in signatures of functions that the module
+    // neither defines nor calls, so nothing depends on their classification.
+    if (record.isIncomplete() || isEmptyRecord(record))
+      return ValuePassing{PassingKind::Ignore, sourceType, Type(), false};
+    if (Type element = getSingleElement(record, layout))
+      return classifyUnwrapped(sourceType, element, loc);
+  }
+  Type addressType =
+      CIRToCoreTypeConverter::getAddressType(sourceType.getContext());
+  return ValuePassing{PassingKind::Indirect, sourceType, addressType, false};
+}
+
 FailureOr<ValuePassing> WasmABI::classifyArgument(Type type,
                                                   Location loc) const {
+  auto record = dyn_cast<cir::RecordType>(type);
+  if (record && layout.isTransparentUnion(record))
+    return classifyObject(type, record.getElementType(0), loc);
+  return classifyValue(type, loc);
+}
+
+FailureOr<ValuePassing> WasmABI::classifyValue(Type type, Location loc) const {
+  if (isAggregateType(type))
+    return classifyObject(type, type, loc);
   return classifyScalar(type, loc);
+}
+
+/// The callee reads a transparent union out of the buffer like any other
+/// union, so the caller must not pass it as its first member either.
+FailureOr<ValuePassing> WasmABI::classifyVariadicArgument(Type type,
+                                                          Location loc) const {
+  return classifyValue(type, loc);
 }
 
 static bool needsTwoWasmValues(Type abiType) {
@@ -65,10 +116,11 @@ static bool needsTwoWasmValues(Type abiType) {
 FailureOr<ValuePassing> WasmABI::classifyResult(Type type, Location loc) const {
   if (isa<cir::VoidType>(type))
     return ValuePassing{PassingKind::Ignore, type, Type(), false};
-  FailureOr<ValuePassing> passing = classifyScalar(type, loc);
-  if (failed(passing))
-    return failure();
-  if (needsTwoWasmValues(passing->abiType))
+  FailureOr<ValuePassing> passing = classifyValue(type, loc);
+  if (failed(passing) || passing->kind == PassingKind::Ignore)
+    return passing;
+  if (passing->kind == PassingKind::Indirect ||
+      needsTwoWasmValues(passing->abiType))
     return ValuePassing{PassingKind::SRet, type, Type(), false};
   return passing;
 }
@@ -111,23 +163,6 @@ WasmABI::lowerSignature(ArrayRef<Type> parameterTypes, Type resultType,
     coreResults.push_back(signature.result.abiType);
   signature.coreType = FunctionType::get(context, coreParameters, coreResults);
   return signature;
-}
-
-Value createPassedValue(OpBuilder &builder, Location loc,
-                        const ValuePassing &passing, Value value) {
-  if (passing.kind != PassingKind::Extend)
-    return value;
-  return resizeInteger(builder, loc, value,
-                       cast<IntegerType>(passing.abiType).getWidth(),
-                       passing.signExtend);
-}
-
-Value createReceivedValue(OpBuilder &builder, Location loc, Value passed,
-                          Type type) {
-  if (passed.getType() == type)
-    return passed;
-  return resizeInteger(builder, loc, passed, cast<IntegerType>(type).getWidth(),
-                       /*signExtend=*/false);
 }
 
 } // namespace mlir::cirtocore

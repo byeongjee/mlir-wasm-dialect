@@ -29,11 +29,10 @@ namespace mlir::cirtocore {
 
 /// What the conversion knows about a function of the source module.
 struct FunctionSymbol {
+  /// The type calls have to match. ClangIR types an undefined `T f();` as
+  /// variadic; here it has the parameters its first call passes, or none.
   cir::FuncType type;
   bool isDefinition = false;
-  /// Declared as `T f();` and not defined in this module: its parameters are
-  /// unknown, although ClangIR types it as variadic.
-  bool isUnprototypedDeclaration = false;
   /// Symbol name in the converted module; differs from the source name for
   /// `main`, which wasi-libc expects under an ABI-specific name.
   std::string coreName;
@@ -76,6 +75,7 @@ public:
 
 private:
   void recordFunction(cir::FuncOp function);
+  void inferUnprototypedDeclarations();
 
   ModuleOp module;
   CIRLayout layout;

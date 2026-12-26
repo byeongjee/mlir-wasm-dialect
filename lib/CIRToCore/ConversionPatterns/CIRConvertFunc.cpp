@@ -13,6 +13,7 @@
 
 #include "CIRToCore/ConversionPatterns/CIRConvertFunc.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
+#include "CIRToCore/ConversionPatterns/PassedValues.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 
@@ -46,9 +47,6 @@ FuncOpLowering::rejectUnsupportedProperties(cir::FuncOp op) const {
     return unsupported(loc, "function alias @" + op.getSymName());
   if (op.getGlobalDtorPriority())
     return unsupported(loc, "destructor function @" + op.getSymName());
-  if (!op.isDeclaration() && op.getFunctionType().isVarArg())
-    return unsupported(loc,
-                       "definition of variadic function @" + op.getSymName());
   return success();
 }
 
@@ -88,15 +86,24 @@ FuncOpLowering::moveBody(cir::FuncOp op, func::FuncOp function,
   unsigned coreIndex = signature.firstParameterIndex();
   for (auto [passing, bodyArgument] :
        llvm::zip(signature.parameters, (*bodyEntry)->getArguments())) {
-    if (passing.kind != PassingKind::Direct &&
-        passing.kind != PassingKind::Extend)
-      return unsupported(loc, "parameter of " + describe(passing.sourceType));
-    bodyArguments.push_back(
-        createReceivedValue(rewriter, loc, prologue->getArgument(coreIndex++),
-                            bodyArgument.getType()));
+    Value passed;
+    if (passing.abiType)
+      passed = prologue->getArgument(coreIndex++);
+    FailureOr<Value> received =
+        createReceivedValue(context, rewriter, loc, passing, passed);
+    if (failed(received))
+      return failure();
+    assert(received->getType() == bodyArgument.getType());
+    bodyArguments.push_back(*received);
   }
   cf::BranchOp::create(rewriter, loc, *bodyEntry, bodyArguments);
   return success();
+}
+
+/// Programs may rely on an always_inline function being inlined and provide no
+/// external definition. Calling a local copy of the body has the same effect.
+bool mustBeInlined(cir::FuncOp op) {
+  return op.getInlineKind() == cir::InlineKind::AlwaysInline;
 }
 
 LogicalResult
@@ -112,7 +119,8 @@ FuncOpLowering::matchAndRewrite(cir::FuncOp op, OpAdaptor adaptor,
 
   bool isInlineCopy =
       op.getLinkage() == cir::GlobalLinkageKind::AvailableExternallyLinkage;
-  bool isDefinition = !op.isDeclaration() && !isInlineCopy;
+  bool isDefinition =
+      !op.isDeclaration() && (!isInlineCopy || mustBeInlined(op));
   auto function = func::FuncOp::create(rewriter, loc, symbol->coreName,
                                        signature->coreType);
   if (isInlineCopy)

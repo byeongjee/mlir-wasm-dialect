@@ -13,6 +13,8 @@
 #include "CIRToCore/ConversionContext.h"
 #include "CIRToCore/ConversionPatterns/ConversionUtils.h"
 
+#include "llvm/ADT/StringSet.h"
+
 namespace mlir::cirtocore {
 
 /// wasi-libc's startup code calls `__main_void`. Clang's mangler already
@@ -24,13 +26,14 @@ static bool isParameterlessMain(StringRef name, cir::FuncType type) {
 }
 
 ConversionContext::ConversionContext(ModuleOp module)
-    : module(module), layout(module), abi(typeConverter) {
+    : module(module), layout(module), abi(typeConverter, layout) {
   for (Operation &op : *module.getBody()) {
     if (auto function = dyn_cast<cir::FuncOp>(op))
       recordFunction(function);
     else if (auto global = dyn_cast<cir::GlobalOp>(op))
       globalTypes[global.getSymName()] = global.getSymType();
   }
+  inferUnprototypedDeclarations();
 }
 
 void ConversionContext::recordFunction(cir::FuncOp function) {
@@ -39,11 +42,49 @@ void ConversionContext::recordFunction(cir::FuncOp function) {
   FunctionSymbol &symbol = functions[name];
   symbol.type = type;
   symbol.isDefinition = !function.isDeclaration();
-  symbol.isUnprototypedDeclaration =
-      function.getNoProto() && type.isVarArg() && function.isDeclaration();
   symbol.coreName =
       isParameterlessMain(name, type) ? "__main_void" : name.str();
   sourceNamesByCoreName[symbol.coreName] = name.str();
+}
+
+static bool isUnprototypedDeclaration(cir::FuncOp function) {
+  return function.getNoProto() && function.isDeclaration() &&
+         function.getFunctionType().isVarArg();
+}
+
+/// Returns the name of the function `call` names in the source, although
+/// ClangIR may call it through a cast of its address; empty if there is none.
+static StringRef getNamedCallee(cir::CallOp call) {
+  if (!call.isIndirect())
+    return *call.getCallee();
+  Value callee = call.getIndirectCall();
+  while (auto cast = callee.getDefiningOp<cir::CastOp>())
+    callee = cast.getSrc();
+  auto address = callee.getDefiningOp<cir::GetGlobalOp>();
+  return address ? address.getName() : StringRef();
+}
+
+static cir::FuncType getCallSiteType(cir::CallOp call, Type resultType) {
+  return cir::FuncType::get(llvm::to_vector(call.getArgOperands().getTypes()),
+                            resultType);
+}
+
+void ConversionContext::inferUnprototypedDeclarations() {
+  llvm::StringSet<> pending;
+  for (auto function : module.getOps<cir::FuncOp>()) {
+    if (!isUnprototypedDeclaration(function))
+      continue;
+    pending.insert(function.getSymName());
+    cir::FuncType &type = functions[function.getSymName()].type;
+    type = cir::FuncType::get({}, type.getReturnType());
+  }
+  module.walk([&](cir::CallOp call) {
+    StringRef name = getNamedCallee(call);
+    if (!pending.erase(name))
+      return;
+    cir::FuncType &type = functions[name].type;
+    type = getCallSiteType(call, type.getReturnType());
+  });
 }
 
 const FunctionSymbol *
@@ -65,10 +106,7 @@ ConversionContext::lookupFunctionByCoreName(StringRef coreName) const {
 FailureOr<LoweredSignature>
 ConversionContext::lowerSignature(const FunctionSymbol &function,
                                   Location loc) const {
-  cir::FuncType type = function.type;
-  bool isVariadic = type.isVarArg() && !function.isUnprototypedDeclaration;
-  return abi.lowerSignature(type.getInputs(), type.getReturnType(), isVariadic,
-                            loc);
+  return abi.lowerSignature(function.type, loc);
 }
 
 Type ConversionContext::lookupGlobalType(StringRef sourceName) const {
