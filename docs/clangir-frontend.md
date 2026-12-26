@@ -174,10 +174,15 @@ The other two, `20210505-1` and `pr56982`, need `setjmp` and `longjmp`.
   handling, which this frontend does not do.
 - Integers wider than 128 bits are not supported. Clang already rejects
   `_BitInt(N)` with N > 128 for wasm32.
-- GNU vectors are passed and returned by value through memory, like large
-  structs. Clang passes one WebAssembly parameter per element, so functions with
-  vectors in their signature cannot be called across objects compiled by the two
-  compilers. No wasi-libc function has such a signature.
+- GNU vectors are passed and returned as Clang does without `simd128`: one
+  WebAssembly parameter per element, and a result of more than one element
+  through memory. A signature with more than 1000 WebAssembly parameters, which
+  engines reject, is an error.
+- Vectors passed as variadic arguments keep their memory layout, which is what
+  `va_arg` reads in both compilers. At `-O0`, wasi-sdk's clang gives every
+  element of the argument its own slot of at least 4 bytes, so `va_arg` reads
+  wrong values, even within one object, for vectors of several `char`, `short`
+  or `_Bool` elements and for some lengths of other vectors.
 - Atomic operations are lowered to plain memory accesses, because the modules
   are single-threaded.
 - Inline assembly is supported only if its template is empty or contains only

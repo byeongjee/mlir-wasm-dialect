@@ -79,7 +79,7 @@ Type getSingleElement(cir::RecordType record, CIRLayout &layout) {
     element = array.getElementType();
   if (auto nested = dyn_cast<cir::RecordType>(element))
     element = getSingleElement(nested, layout);
-  if (!element || isAggregateType(element))
+  if (!element || (isAggregateType(element) && !isa<cir::VectorType>(element)))
     return nullptr;
   return layout.sizeOf(element) == layout.sizeOf(record) ? element : nullptr;
 }

@@ -37,6 +37,9 @@ enum class PassingKind {
   SRet,
   /// A record in memory is passed as the only scalar it consists of.
   Unwrap,
+  /// A vector in memory, or a record that consists of one, is passed as one
+  /// wasm-level value per lane.
+  Lanes,
   /// Nothing crosses the boundary.
   Ignore,
 };
@@ -44,11 +47,17 @@ enum class PassingKind {
 struct ValuePassing {
   PassingKind kind = PassingKind::Ignore;
   Type sourceType;
-  /// Type of the wasm-level value; null for SRet and Ignore.
+  /// Type of the wasm-level value or, for Lanes, of each of them; null for SRet
+  /// and Ignore.
   Type abiType;
   bool signExtend = false;
   /// Type of the access that covers the whole record; null unless Unwrap.
   Type memoryType = {};
+  /// The vector whose lanes are passed; null unless Lanes.
+  cir::VectorType vectorType = {};
+
+  /// Number of wasm-level values that cross the boundary.
+  unsigned valueCount() const;
 };
 
 struct LoweredSignature {
@@ -92,6 +101,8 @@ private:
                                          Location loc) const;
   FailureOr<ValuePassing> classifyUnwrapped(Type sourceType, Type element,
                                             Location loc) const;
+  FailureOr<ValuePassing> classifyLanes(Type sourceType, cir::VectorType vector,
+                                        Location loc) const;
 
   const TypeConverter &typeConverter;
   CIRLayout &layout;

@@ -18,17 +18,17 @@
 
 namespace mlir::cirtocore {
 
-/// Returns the wasm-level value the sender of `value` passes, or null if
-/// nothing crosses the boundary. SRet results have no wasm-level value and are
-/// not accepted.
-Value createPassedValue(ConversionContext &context, OpBuilder &builder,
-                        Location loc, const ValuePassing &passing, Value value);
+/// Returns the wasm-level values the sender of `value` passes. SRet results
+/// have none and are not accepted.
+FailureOr<SmallVector<Value>>
+createPassedValues(ConversionContext &context, OpBuilder &builder, Location loc,
+                   const ValuePassing &passing, Value value);
 
-/// Rebuilds the converted value from the wasm-level value `passed`, which is
-/// null if nothing crossed the boundary.
+/// Rebuilds the converted value from the wasm-level values `passed`.
 FailureOr<Value> createReceivedValue(ConversionContext &context,
                                      OpBuilder &builder, Location loc,
-                                     const ValuePassing &passing, Value passed);
+                                     const ValuePassing &passing,
+                                     ValueRange passed);
 
 } // namespace mlir::cirtocore
 

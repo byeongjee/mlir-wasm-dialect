@@ -136,8 +136,11 @@ struct ReturnOpLowering : CIRToCorePattern<cir::ReturnOp> {
                             function.getArgument(0))))
         return failure();
     } else if (result.kind != PassingKind::Ignore) {
-      returned.push_back(createPassedValue(context, rewriter, loc, result,
-                                           adaptor.getInput().front()));
+      FailureOr<SmallVector<Value>> passed = createPassedValues(
+          context, rewriter, loc, result, adaptor.getInput().front());
+      if (failed(passed))
+        return failure();
+      returned = std::move(*passed);
     }
     rewriter.replaceOpWithNewOp<func::ReturnOp>(op, returned);
     return success();

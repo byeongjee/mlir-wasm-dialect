@@ -76,15 +76,18 @@ FailureOr<Value> callLibraryFunction(ConversionContext &context,
     assert((passing.kind == PassingKind::Direct ||
             passing.kind == PassingKind::Extend) &&
            "library functions take scalars");
-    coreArguments.push_back(
-        createPassedValue(context, builder, loc, passing, argument));
+    FailureOr<SmallVector<Value>> passed =
+        createPassedValues(context, builder, loc, passing, argument);
+    if (failed(passed))
+      return failure();
+    llvm::append_range(coreArguments, *passed);
   }
   auto call = func::CallOp::create(
       builder, loc, *callee, signature->coreType.getResults(), coreArguments);
   if (signature->returnsThroughPointer())
     return loadValue(context, builder, loc, result.sourceType,
                      coreArguments.front());
-  return createReceivedValue(context, builder, loc, result, call.getResult(0));
+  return createReceivedValue(context, builder, loc, result, call.getResults());
 }
 
 std::string getMathFunctionName(StringRef doubleName, Type type) {
