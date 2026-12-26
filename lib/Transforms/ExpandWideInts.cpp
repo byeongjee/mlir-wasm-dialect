@@ -102,8 +102,9 @@ Value compare(WordBuilder &words, arith::CmpIPredicate predicate, WordPair lhs,
               WordPair rhs, unsigned width) {
   if (predicate == arith::CmpIPredicate::eq ||
       predicate == arith::CmpIPredicate::ne) {
-    Value difference =
-        words.bitOr(words.bitXor(lhs.lo, rhs.lo), words.bitXor(lhs.hi, rhs.hi));
+    Value lowDifference = words.bitXor(lhs.lo, rhs.lo);
+    Value highDifference = words.bitXor(lhs.hi, rhs.hi);
+    Value difference = words.bitOr(lowDifference, highDifference);
     return words.cmp(predicate, difference, words.constant(0));
   }
   if (isSignedPredicate(predicate)) {
@@ -111,9 +112,9 @@ Value compare(WordBuilder &words, arith::CmpIPredicate predicate, WordPair lhs,
     rhs = signExtendToPair(words, rhs, width);
   }
   Value highWordsEqual = words.cmp(arith::CmpIPredicate::eq, lhs.hi, rhs.hi);
-  return words.select(highWordsEqual,
-                      words.cmp(unsignedPredicate(predicate), lhs.lo, rhs.lo),
-                      words.cmp(predicate, lhs.hi, rhs.hi));
+  Value lowComparison = words.cmp(unsignedPredicate(predicate), lhs.lo, rhs.lo);
+  Value highComparison = words.cmp(predicate, lhs.hi, rhs.hi);
+  return words.select(highWordsEqual, lowComparison, highComparison);
 }
 
 WordPair addPairs(WordBuilder &words, WordPair lhs, WordPair rhs) {
@@ -149,9 +150,10 @@ WordPair shiftLeftByConstant(WordBuilder &words, WordPair value,
     return {words.constant(0), value.lo};
   if (amount > wordBits)
     return {words.constant(0), words.shl(value.lo, amount - wordBits)};
-  return {words.shl(value.lo, amount),
-          words.bitOr(words.shl(value.hi, amount),
-                      words.lshr(value.lo, wordBits - amount))};
+  Value lo = words.shl(value.lo, amount);
+  Value keptHigh = words.shl(value.hi, amount);
+  Value crossingBits = words.lshr(value.lo, wordBits - amount);
+  return {lo, words.bitOr(keptHigh, crossingBits)};
 }
 
 WordPair shiftRightByConstant(WordBuilder &words, WordPair value,
@@ -169,9 +171,10 @@ WordPair shiftRightByConstant(WordBuilder &words, WordPair value,
     return {value.hi, vacatedHigh()};
   if (amount > wordBits)
     return {shiftHigh(amount - wordBits), vacatedHigh()};
-  return {words.bitOr(words.lshr(value.lo, amount),
-                      words.shl(value.hi, wordBits - amount)),
-          shiftHigh(amount)};
+  Value keptLow = words.lshr(value.lo, amount);
+  Value crossingBits = words.shl(value.hi, wordBits - amount);
+  Value lo = words.bitOr(keptLow, crossingBits);
+  return {lo, shiftHigh(amount)};
 }
 
 WordPair shiftByConstant(WordBuilder &words, ShiftKind kind, WordPair value,
@@ -418,9 +421,9 @@ struct ExpandCtPop : OpConversionPattern<math::CtPopOp> {
                   ConversionPatternRewriter &rewriter) const override {
     WordBuilder words(rewriter, op.getLoc());
     WordPair value = asWordPair(adaptor.getOperand());
-    Value count =
-        words.add(math::CtPopOp::create(rewriter, op.getLoc(), value.lo),
-                  math::CtPopOp::create(rewriter, op.getLoc(), value.hi));
+    Value lowCount = math::CtPopOp::create(rewriter, op.getLoc(), value.lo);
+    Value highCount = math::CtPopOp::create(rewriter, op.getLoc(), value.hi);
+    Value count = words.add(lowCount, highCount);
     return replaceWithPair(rewriter, op, WordPair{count, words.constant(0)});
   }
 };
@@ -436,12 +439,10 @@ struct ExpandCtLz : OpConversionPattern<math::CountLeadingZerosOp> {
     WordPair value = asWordPair(adaptor.getOperand());
     Value highIsZero =
         words.cmp(arith::CmpIPredicate::eq, value.hi, words.constant(0));
-    Value throughLow =
-        words.add(math::CountLeadingZerosOp::create(rewriter, loc, value.lo),
-                  words.constant(wordBits));
-    Value inPair = words.select(
-        highIsZero, throughLow,
-        math::CountLeadingZerosOp::create(rewriter, loc, value.hi));
+    Value inLow = math::CountLeadingZerosOp::create(rewriter, loc, value.lo);
+    Value throughLow = words.add(inLow, words.constant(wordBits));
+    Value inHigh = math::CountLeadingZerosOp::create(rewriter, loc, value.hi);
+    Value inPair = words.select(highIsZero, throughLow, inHigh);
     unsigned bitsAboveWidth = pairBits - wideWidth(op.getType());
     Value count = words.sub(inPair, words.constant(bitsAboveWidth));
     return replaceWithPair(rewriter, op, WordPair{count, words.constant(0)});
@@ -464,12 +465,11 @@ struct ExpandCtTz : OpConversionPattern<math::CountTrailingZerosOp> {
           value.hi, words.constant(uint64_t(1) << (width - wordBits)));
     Value lowIsZero =
         words.cmp(arith::CmpIPredicate::eq, value.lo, words.constant(0));
-    Value throughHigh = words.add(
-        math::CountTrailingZerosOp::create(rewriter, loc, boundedHigh),
-        words.constant(wordBits));
-    Value count = words.select(
-        lowIsZero, throughHigh,
-        math::CountTrailingZerosOp::create(rewriter, loc, value.lo));
+    Value inHigh =
+        math::CountTrailingZerosOp::create(rewriter, loc, boundedHigh);
+    Value throughHigh = words.add(inHigh, words.constant(wordBits));
+    Value inLow = math::CountTrailingZerosOp::create(rewriter, loc, value.lo);
+    Value count = words.select(lowIsZero, throughHigh, inLow);
     return replaceWithPair(rewriter, op, WordPair{count, words.constant(0)});
   }
 };

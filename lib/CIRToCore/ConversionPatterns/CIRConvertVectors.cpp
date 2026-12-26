@@ -225,11 +225,12 @@ struct VecShuffleOpLowering : CIRToCorePattern<cir::VecShuffleOp> {
         return unsupported(loc, "shuffle index beyond both operands");
       Value source =
           index < sourceCount ? adaptor.getVec1() : adaptor.getVec2();
-      if (failed(copyLane(
-              rewriter, loc, *sourceLanes,
-              createLaneAddress(rewriter, loc, *sourceLanes, source,
-                                index % sourceCount),
-              createLaneAddress(rewriter, loc, *resultLanes, result, lane))))
+      Value sourceAddress = createLaneAddress(rewriter, loc, *sourceLanes,
+                                              source, index % sourceCount);
+      Value resultAddress =
+          createLaneAddress(rewriter, loc, *resultLanes, result, lane);
+      if (failed(copyLane(rewriter, loc, *sourceLanes, sourceAddress,
+                          resultAddress)))
         return failure();
     }
     rewriter.replaceOp(op, result);

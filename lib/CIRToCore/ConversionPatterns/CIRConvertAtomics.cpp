@@ -55,13 +55,16 @@ Value updateInteger(ScalarBuilder scalars, cir::AtomicFetchKind kind, Value old,
         scalars.compare(isSigned ? CmpIPredicate::slt : CmpIPredicate::ult, old,
                         operand),
         old, operand);
-  case cir::AtomicFetchKind::UIncWrap:
-    return scalars.select(scalars.unsignedLess(old, operand),
-                          scalars.add(old, scalars.constantLike(old, 1)),
-                          scalars.constantLike(old, 0));
+  case cir::AtomicFetchKind::UIncWrap: {
+    Value isBelowLimit = scalars.unsignedLess(old, operand);
+    Value incremented = scalars.add(old, scalars.constantLike(old, 1));
+    Value zero = scalars.constantLike(old, 0);
+    return scalars.select(isBelowLimit, incremented, zero);
+  }
   case cir::AtomicFetchKind::UDecWrap: {
-    Value wraps =
-        scalars.bitOr(scalars.isZero(old), scalars.unsignedLess(operand, old));
+    Value isZero = scalars.isZero(old);
+    Value isAboveLimit = scalars.unsignedLess(operand, old);
+    Value wraps = scalars.bitOr(isZero, isAboveLimit);
     return scalars.select(wraps, operand,
                           scalars.sub(old, scalars.constantLike(old, 1)));
   }

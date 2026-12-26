@@ -147,9 +147,9 @@ static Value isLowBitSet(OpBuilder &builder, Location loc, Value value) {
 static Value selectAllOnesOrZero(OpBuilder &builder, Location loc,
                                  Value condition, Type type,
                                  const APInt &allOnes) {
-  return arith::SelectOp::create(builder, loc, condition,
-                                 integerConstant(builder, loc, type, allOnes),
-                                 integerConstant(builder, loc, type, 0));
+  Value ones = integerConstant(builder, loc, type, allOnes);
+  Value zero = integerConstant(builder, loc, type, 0);
+  return arith::SelectOp::create(builder, loc, condition, ones, zero);
 }
 
 static bool isSignedPredicate(arith::CmpIPredicate predicate) {
