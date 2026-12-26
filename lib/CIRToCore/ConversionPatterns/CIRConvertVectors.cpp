@@ -522,7 +522,8 @@ void populateCIRConvertVectorsPatterns(ConversionContext &context,
       cir::SinhOp, cir::CoshOp, cir::TanhOp, cir::ExpOp, cir::Exp2Op,
       cir::Exp10Op, cir::LogOp, cir::Log2Op, cir::Log10Op, cir::CopysignOp,
       cir::FMaxNumOp, cir::FMinNumOp, cir::FMaximumOp, cir::FMinimumOp,
-      cir::FModOp, cir::PowOp, cir::ATan2Op, cir::LdexpOp>(context, patterns);
+      cir::FModOp, cir::PowOp, cir::ATan2Op, cir::LdexpOp, cir::FMAOp>(
+      context, patterns);
 }
 
 } // namespace mlir::cirtocore
