@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "WAMI/ConversionPatterns/WAMIConversionUtils.h"
+#include "WAMI/WAMIOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -112,6 +113,8 @@ static std::optional<FunctionType> getFunctionSymbolType(Operation *symbol) {
     return function.getFunctionType();
   if (auto import = dyn_cast<wasmssa::FuncImportOp>(symbol))
     return import.getType();
+  if (auto alias = dyn_cast<FuncAliasOp>(symbol))
+    return alias.getFunctionType();
   return std::nullopt;
 }
 

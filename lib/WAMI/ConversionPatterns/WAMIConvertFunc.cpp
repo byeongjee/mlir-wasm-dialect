@@ -61,6 +61,9 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
     }
     auto newFuncType = rewriter.getFunctionType(newInputTypes, newResultTypes);
 
+    if (Attribute aliasee = op->getAttr(aliasAttrName))
+      return convertAlias(op, aliasee, newFuncType, rewriter);
+
     // Handle external function declarations
     if (op.isDeclaration()) {
       StringRef moduleName = "env";
@@ -103,6 +106,28 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
   }
 
 private:
+  static constexpr StringLiteral aliasAttrName = "wasm.alias_of";
+
+  static LogicalResult convertAlias(func::FuncOp op, Attribute aliasee,
+                                    FunctionType type,
+                                    ConversionPatternRewriter &rewriter) {
+    auto target = dyn_cast<FlatSymbolRefAttr>(aliasee);
+    if (!target)
+      return op.emitError(aliasAttrName)
+             << " must be a flat symbol reference, but got " << aliasee;
+    if (!op.isDeclaration())
+      return op.emitError("a function with ")
+             << aliasAttrName << " must not have a body";
+    auto binding = op->getAttrOfType<StringAttr>(bindingAttrName);
+    StringRef bindingName = binding ? binding.getValue() : StringRef();
+    FuncAliasOp::create(rewriter, op.getLoc(), op.getName(), target.getValue(),
+                        type,
+                        /*local=*/bindingName == "local",
+                        /*weak=*/bindingName == "weak");
+    rewriter.eraseOp(op);
+    return success();
+  }
+
   /// wasmssa.func prints no symbol visibility, so a private (C `static`)
   /// definition is additionally tagged with a binding that survives a textual
   /// round trip.

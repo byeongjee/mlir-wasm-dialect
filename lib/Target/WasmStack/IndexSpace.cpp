@@ -74,6 +74,11 @@ LogicalResult IndexSpace::analyze(Operation *moduleOp) {
     }
   }
 
+  // A function alias is another name for an index, not another function.
+  for (auto aliasOp : moduleOp->getRegion(0).front().getOps<AliasOp>())
+    if (auto index = tryGetFuncIndex(aliasOp.getTarget()))
+      funcIndexMap[aliasOp.getSymName()] = *index;
+
   // Tags and their signature types.
   for (Operation &op : moduleOp->getRegion(0).front()) {
     if (auto tagOp = dyn_cast<TagOp>(op)) {
@@ -362,6 +367,8 @@ void IndexSpace::buildSymbolTable(Operation *moduleOp) {
       sym.name = funcOp.getSymName().str();
       sym.elementIndex = getFuncIndex(funcOp.getSymName());
       sym.flags = bindingFlags(funcOp.getLocal(), funcOp.getWeak());
+      if (funcOp.getRetain())
+        sym.flags |= wasm::WASM_SYMBOL_NO_STRIP;
       if (funcOp.getExportName())
         sym.flags |= wasm::WASM_SYMBOL_EXPORTED;
       addSymbol(std::move(sym));
@@ -423,6 +430,13 @@ void IndexSpace::buildSymbolTable(Operation *moduleOp) {
         sym.flags |= wasm::WASM_SYMBOL_BINDING_WEAK;
       addSymbol(std::move(sym));
     }
+  }
+
+  for (auto aliasOp : body.getOps<AliasOp>()) {
+    SymbolInfo sym = symbols[getSymbolIndex(aliasOp.getTarget())];
+    sym.name = aliasOp.getSymName().str();
+    sym.flags = bindingFlags(aliasOp.getLocal(), aliasOp.getWeak());
+    addSymbol(std::move(sym));
   }
 }
 

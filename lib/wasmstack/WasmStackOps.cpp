@@ -52,7 +52,9 @@ ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
   if (parseOptionalUnitKeyword(parser, result, "local",
                                FuncOp::getLocalAttrName(result.name)) ||
       parseOptionalUnitKeyword(parser, result, "weak",
-                               FuncOp::getWeakAttrName(result.name)))
+                               FuncOp::getWeakAttrName(result.name)) ||
+      parseOptionalUnitKeyword(parser, result, "retain",
+                               FuncOp::getRetainAttrName(result.name)))
     return failure();
 
   if (succeeded(parser.parseOptionalKeyword("export"))) {
@@ -94,6 +96,8 @@ void FuncOp::print(OpAsmPrinter &p) {
     p << " local";
   if (getWeak())
     p << " weak";
+  if (getRetain())
+    p << " retain";
   if (auto exportName = getExportNameAttr())
     p << " export(" << exportName << ")";
   if (auto priority = getInitPriority())
@@ -102,7 +106,8 @@ void FuncOp::print(OpAsmPrinter &p) {
   p.printOptionalAttrDictWithKeyword(
       (*this)->getAttrs(),
       {getFuncTypeAttrName(), getSymNameAttrName(), getExportNameAttrName(),
-       getLocalAttrName(), getWeakAttrName(), getInitPriorityAttrName()});
+       getLocalAttrName(), getWeakAttrName(), getRetainAttrName(),
+       getInitPriorityAttrName()});
 
   p << ' ';
   p.printRegion(getBody(), /*printEntryBlockArgs=*/false,

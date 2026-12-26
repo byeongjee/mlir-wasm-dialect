@@ -361,7 +361,7 @@ def WAMI_FuncAddressOp : WAMI_Op<"func_address", [
     Yields the function pointer (index into the indirect function table) of
     the function named `function`, suitable as the callee of
     `wami.call_indirect`. The symbol must name a `func.func`, a
-    `wasmssa.func` or a `wasmssa.import_func`.
+    `wasmssa.func`, a `wasmssa.import_func` or a `wami.func_alias`.
 
     Example:
     ```mlir
@@ -543,6 +543,39 @@ def WAMI_DataOp : WAMI_Op<"data", [SymbolName, Symbol]> {
     I32Attr:$offset
   );
   let assemblyFormat = "$sym_name `=` $value `at` $offset attr-dict";
+  let extraClassDeclaration = PublicSymbolDecls;
+}
+
+def WAMI_FuncAliasOp : WAMI_Op<"func_alias", [
+    SymbolName, Symbol,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>
+]> {
+  let summary = "Additional symbol for a function definition";
+  let description = [{
+    Defines a second function symbol that names the same function as
+    `aliasee`, which must be a definition of the same type. The alias has its
+    own binding: global unless `local` (C `static`) or `weak` is given.
+
+    `wami-convert-func` creates it from a bodiless `func.func` that carries
+    `wasm.alias_of`.
+
+    Example:
+    ```mlir
+    wami.func_alias @old_name alias @new_name : (i32) -> i32 weak
+    ```
+  }];
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    FlatSymbolRefAttr:$aliasee,
+    TypeAttrOf<FunctionType>:$function_type,
+    UnitAttr:$local,
+    UnitAttr:$weak
+  );
+  let assemblyFormat = [{
+    $sym_name `alias` $aliasee `:` $function_type (`local` $local^)?
+    (`weak` $weak^)? attr-dict
+  }];
+  let hasVerifier = 1;
   let extraClassDeclaration = PublicSymbolDecls;
 }
 

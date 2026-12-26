@@ -34,11 +34,13 @@ inline constexpr llvm::StringLiteral indirectFunctionTableSymbol =
 
 /// How a function symbol binds at link time, read from the attributes the
 /// frontend leaves on a function: `sym_visibility = "private"` or
-/// `wasm.binding = "local"` (C `static`), `wasm.binding = "weak"` and
-/// `wasm.init_priority = N` (constructor).
+/// `wasm.binding = "local"` (C `static`), `wasm.binding = "weak"`,
+/// `wasm.retain` (`__attribute__((used))`) and `wasm.init_priority = N`
+/// (constructor).
 struct FunctionLinkage {
   bool isLocal = false;
   bool isWeak = false;
+  bool isRetained = false;
   IntegerAttr initPriority;
 
   /// Reports an error on `funcOp` and returns nullopt for malformed

@@ -147,8 +147,10 @@ def WasmStack_FuncOp : WasmStack_Op<"func", [
     The function body uses implicit stack operations.
 
     In a relocatable object the function symbol has global binding unless
-    `local` (C `static`) or `weak` is given, and `init_priority(N)` lists the
-    function among the constructors the linker runs before the entry point.
+    `local` (C `static`) or `weak` is given. `retain` keeps the function alive
+    when the linker garbage-collects unreferenced code, and `init_priority(N)`
+    lists the function among the constructors the linker runs before the entry
+    point.
 
     ```mlir
     wasmstack.func @helper : (i32) -> i32 local { ... }
@@ -162,6 +164,7 @@ def WasmStack_FuncOp : WasmStack_Op<"func", [
     OptionalAttr<StrAttr>:$export_name,
     UnitAttr:$local,
     UnitAttr:$weak,
+    UnitAttr:$retain,
     OptionalAttr<I32Attr>:$init_priority
   );
   let regions = (region SizedRegion<1>:$body);

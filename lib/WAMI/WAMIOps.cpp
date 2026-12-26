@@ -162,6 +162,8 @@ resolveFuncRefSignature(Operation *op, FuncRefType funcRef, StringRef context) {
     return funcOp.getFunctionType();
   if (auto importOp = dyn_cast<wasmssa::FuncImportOp>(funcSym))
     return importOp.getType();
+  if (auto aliasOp = dyn_cast<FuncAliasOp>(funcSym))
+    return aliasOp.getFunctionType();
 
   op->emitError(context) << ": symbol " << funcRefSym
                          << " is not a wasmssa.func or wasmssa.import_func";
@@ -513,8 +515,8 @@ LogicalResult StoreOp::verify() {
 //===----------------------------------------------------------------------===//
 
 static bool isFunctionSymbol(Operation *symbol) {
-  return isa_and_nonnull<func::FuncOp, wasmssa::FuncOp, wasmssa::FuncImportOp>(
-      symbol);
+  return isa_and_nonnull<func::FuncOp, wasmssa::FuncOp, wasmssa::FuncImportOp,
+                         FuncAliasOp>(symbol);
 }
 
 static bool isDataSymbol(Operation *symbol) {
@@ -669,5 +671,31 @@ LogicalResult GlobalOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     if (failed(verifyRelocationTarget(*this, relocation, symbol)))
       return failure();
   }
+  return success();
+}
+
+LogicalResult FuncAliasOp::verify() {
+  if (getLocal() && getWeak())
+    return emitOpError("cannot be both local and weak");
+  return success();
+}
+
+/// The target may still be a func.func while wami-convert-func runs; its type
+/// is then not yet comparable with the converted type of the alias.
+LogicalResult
+FuncAliasOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *target =
+      symbolTable.lookupNearestSymbolFrom(getOperation(), getAliaseeAttr());
+  if (auto function = dyn_cast_or_null<func::FuncOp>(target))
+    if (!function.isDeclaration())
+      return success();
+  auto function = dyn_cast_or_null<wasmssa::FuncOp>(target);
+  if (!function)
+    return emitOpError("alias target ")
+           << getAliaseeAttr() << " does not reference a function definition";
+  if (function.getFunctionType() != getFunctionType())
+    return emitOpError("has type ")
+           << getFunctionType() << " but its target " << getAliaseeAttr()
+           << " has type " << function.getFunctionType();
   return success();
 }

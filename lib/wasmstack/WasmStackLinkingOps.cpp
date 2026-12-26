@@ -88,3 +88,23 @@ LogicalResult DataObjectOp::verify() {
   }
   return success();
 }
+
+//===----------------------------------------------------------------------===//
+// AliasOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AliasOp::verify() {
+  if (getLocal() && getWeak())
+    return emitOpError("cannot be both local and weak");
+  return success();
+}
+
+LogicalResult AliasOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *target =
+      symbolTable.lookupNearestSymbolFrom(getOperation(), getTargetAttr());
+  if (!isa_and_nonnull<FuncOp, DataObjectOp>(target))
+    return emitOpError("target ")
+           << getTargetAttr()
+           << " does not reference a wasmstack.func or wasmstack.data_object";
+  return success();
+}

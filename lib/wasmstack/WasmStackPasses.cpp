@@ -281,6 +281,13 @@ static void lowerGlobal(wami::GlobalOp globalOp, OpBuilder &builder) {
   }
 
   bool isLocal = globalOp.getVisibility() == SymbolTable::Visibility::Private;
+  if (globalOp.isAlias()) {
+    wasmstack::AliasOp::create(builder, loc, globalOp.getSymName(),
+                               *globalOp.getAliasee(), isLocal,
+                               globalOp.getWeak());
+    return;
+  }
+
   wasmstack::DataObjectOp::create(
       builder, loc, globalOp.getSymName(), isLocal, globalOp.getWeak(),
       globalOp.getConstant(), globalOp.getRetain(), *globalOp.getSize(),
@@ -377,6 +384,9 @@ public:
     SmallVector<wami::GlobalOp> dataObjectsToConvert;
     for (auto globalOp : module.getOps<wami::GlobalOp>())
       dataObjectsToConvert.push_back(globalOp);
+
+    SmallVector<wami::FuncAliasOp> functionAliasesToConvert(
+        module.getOps<wami::FuncAliasOp>());
 
     SmallVector<wami::TypeFuncOp> typeFuncsToConvert;
     for (auto typeFunc : module.getOps<wami::TypeFuncOp>())
@@ -551,6 +561,13 @@ public:
     for (wami::GlobalOp globalOp : dataObjectsToConvert) {
       lowerGlobal(globalOp, builder);
       globalOp.erase();
+    }
+
+    for (wami::FuncAliasOp aliasOp : functionAliasesToConvert) {
+      wasmstack::AliasOp::create(builder, aliasOp.getLoc(),
+                                 aliasOp.getSymName(), aliasOp.getAliasee(),
+                                 aliasOp.getLocal(), aliasOp.getWeak());
+      aliasOp.erase();
     }
 
     if (!dataToConvert.empty() && memorySym.empty()) {

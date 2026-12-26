@@ -59,6 +59,7 @@ Type WasmStackEmitter::toWasmStackType(Value value) {
 
 std::optional<FunctionLinkage> FunctionLinkage::get(Operation *funcOp) {
   FunctionLinkage linkage;
+  linkage.isRetained = funcOp->hasAttr("wasm.retain");
 
   if (auto visibility = funcOp->getAttrOfType<StringAttr>("sym_visibility"))
     linkage.isLocal = visibility.getValue() == "private";
@@ -185,9 +186,9 @@ FuncOp WasmStackEmitter::emitFunction(wasmssa::FuncOp srcFunc) {
     return nullptr;
   }
 
-  auto dstFunc =
-      FuncOp::create(builder, loc, srcFunc.getName(), funcType, exportName,
-                     linkage->isLocal, linkage->isWeak, linkage->initPriority);
+  auto dstFunc = FuncOp::create(builder, loc, srcFunc.getName(), funcType,
+                                exportName, linkage->isLocal, linkage->isWeak,
+                                linkage->isRetained, linkage->initPriority);
 
   // Create entry block
   Block *entryBlock = new Block();
