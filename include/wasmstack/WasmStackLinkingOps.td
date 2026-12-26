@@ -77,6 +77,33 @@ def WasmStack_TableImportOp : WasmStack_Op<"import_table", [SymbolName, Symbol]>
   }];
 }
 
+def WasmStack_TagImportOp : WasmStack_Op<"import_tag", [SymbolName, Symbol]> {
+  let summary = "WebAssembly tag import declaration";
+  let description = [{
+    Declares a tag provided by another module. Imported tags precede defined
+    tags in the tag index space. In a relocatable object the import becomes an
+    undefined tag symbol.
+
+    ```mlir
+    wasmstack.import_tag "__c_longjmp" from "env" as @__c_longjmp : (i32) -> ()
+    ```
+  }];
+
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    StrAttr:$module_name,
+    StrAttr:$import_name,
+    TypeAttrOf<FunctionType>:$type
+  );
+
+  let assemblyFormat = "$import_name `from` $module_name `as` $sym_name `:` $type attr-dict";
+
+  let extraClassDeclaration = PublicSymbolDecls # [{
+    unsigned getStackInputs() { return 0; }
+    unsigned getStackOutputs() { return 0; }
+  }];
+}
+
 //===----------------------------------------------------------------------===//
 // Data symbols
 //===----------------------------------------------------------------------===//

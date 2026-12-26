@@ -150,10 +150,11 @@ static uint64_t pagesCovering(ArrayRef<DataSegment> segments) {
 
 static LogicalResult writeImportedFuncType(BinaryWriter &section,
                                            IndexSpace &indexSpace,
-                                           FuncImportOp importOp) {
-  auto typeIdx = indexSpace.tryGetTypeIndex(toFuncSig(importOp.getFuncType()));
+                                           Operation *importOp,
+                                           FunctionType type) {
+  auto typeIdx = indexSpace.tryGetTypeIndex(toFuncSig(type));
   if (!typeIdx)
-    return importOp.emitOpError(
+    return importOp->emitOpError(
         "import signature was not indexed in type section");
   section.writeULEB128(*typeIdx);
   return success();
@@ -182,7 +183,8 @@ static LogicalResult emitImportSection(BinaryWriter &output,
     entries.writeString(importOp.getModuleName());
     entries.writeString(importOp.getImportName());
     entries.writeByte(static_cast<uint8_t>(wc::ImportKind::Func));
-    if (failed(writeImportedFuncType(entries, indexSpace, importOp)))
+    if (failed(writeImportedFuncType(entries, indexSpace, importOp,
+                                     importOp.getFuncType())))
       return failure();
     ++importCount;
   }
@@ -197,6 +199,17 @@ static LogicalResult emitImportSection(BinaryWriter &output,
     entries.writeByte(importOp.getIsMutable()
                           ? static_cast<uint8_t>(wc::Mutability::Var)
                           : static_cast<uint8_t>(wc::Mutability::Const));
+    ++importCount;
+  }
+
+  for (TagImportOp importOp : body.getOps<TagImportOp>()) {
+    entries.writeString(importOp.getModuleName());
+    entries.writeString(importOp.getImportName());
+    entries.writeByte(static_cast<uint8_t>(wc::ImportKind::Tag));
+    entries.writeByte(wc::exceptionTagAttribute);
+    if (failed(writeImportedFuncType(entries, indexSpace, importOp,
+                                     importOp.getType())))
+      return failure();
     ++importCount;
   }
 
@@ -326,7 +339,7 @@ static LogicalResult emitTagSection(BinaryWriter &output,
   BinaryWriter section;
   section.writeULEB128(tags.size());
   for (auto tagOp : tags) {
-    section.writeByte(0x00); // attribute
+    section.writeByte(wc::exceptionTagAttribute);
     auto typeIndex = indexSpace.tryGetTypeIndex(toFuncSig(tagOp.getType()));
     if (!typeIndex) {
       tagOp.emitOpError("tag signature was not indexed in type section");
@@ -748,22 +761,25 @@ static void emitRelocSection(BinaryWriter &output, llvm::StringRef name,
   output.writeCustomSection(name, section);
 }
 
+static bool catchesExceptions(wasmstack::ModuleOp module) {
+  return module.walk([](TryOp) { return WalkResult::interrupt(); })
+      .wasInterrupted();
+}
+
 /// Emit the "target_features" custom section.
 /// Declares features matching wasi-sdk libc so that wasm-ld can link
 /// the relocatable object with libc without feature-mismatch errors.
-static void emitTargetFeaturesSection(BinaryWriter &output) {
+static void emitTargetFeaturesSection(BinaryWriter &output,
+                                      bool usesExceptions) {
   // Features must be sorted alphabetically (wasm convention).
-  static const char *features[] = {
-      "bulk-memory",
-      "mutable-globals",
-      "nontrapping-fptoint",
-      "sign-ext",
-  };
-  constexpr uint32_t featureCount = sizeof(features) / sizeof(features[0]);
+  SmallVector<StringRef> features = {"bulk-memory"};
+  if (usesExceptions)
+    features.push_back("exception-handling");
+  features.append({"mutable-globals", "nontrapping-fptoint", "sign-ext"});
 
   BinaryWriter section;
-  section.writeULEB128(featureCount);
-  for (const char *feature : features) {
+  section.writeULEB128(features.size());
+  for (StringRef feature : features) {
     section.writeByte(0x2B); // '+' prefix = feature used
     section.writeString(feature);
   }
@@ -941,7 +957,7 @@ LogicalResult mlir::wasmstack::emitWasmBinary(Operation *op,
     }
 
     beforeSize = writer.size();
-    emitTargetFeaturesSection(writer);
+    emitTargetFeaturesSection(writer, catchesExceptions(wasmModule));
     noteSectionEmission(beforeSize);
   }
 

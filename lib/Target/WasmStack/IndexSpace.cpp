@@ -79,15 +79,18 @@ LogicalResult IndexSpace::analyze(Operation *moduleOp) {
     if (auto index = tryGetFuncIndex(aliasOp.getTarget()))
       funcIndexMap[aliasOp.getSymName()] = *index;
 
-  // Tags and their signature types.
-  for (Operation &op : moduleOp->getRegion(0).front()) {
-    if (auto tagOp = dyn_cast<TagOp>(op)) {
-      addFunctionType(tagOp.getType());
-      uint32_t idx = tagNames.size();
-      tagIndexMap[tagOp.getSymName()] = idx;
-      tagNames.push_back(tagOp.getSymName().str());
-    }
-  }
+  auto registerTag = [&](llvm::StringRef symName, FunctionType signature) {
+    addFunctionType(signature);
+    tagIndexMap[symName] = tagNames.size();
+    tagNames.push_back(symName.str());
+  };
+
+  // Imported tags are indexed before defined tags in wasm binaries.
+  Block &moduleBody = moduleOp->getRegion(0).front();
+  for (auto importOp : moduleBody.getOps<TagImportOp>())
+    registerTag(importOp.getSymName(), importOp.getType());
+  for (auto tagOp : moduleBody.getOps<TagOp>())
+    registerTag(tagOp.getSymName(), tagOp.getType());
 
   auto registerGlobal = [&](llvm::StringRef symName) {
     uint32_t idx = globalNames.size();
@@ -166,6 +169,9 @@ LogicalResult IndexSpace::analyze(Operation *moduleOp) {
       } else if (auto ifOp = dyn_cast<IfOp>(innerOp)) {
         collectControlSig(ifOp.getParamTypes(), ifOp.getResultTypes(),
                           funcOp.getContext());
+      } else if (auto tryOp = dyn_cast<TryOp>(innerOp)) {
+        collectControlSig(/*paramTypes=*/ArrayAttr::get(tryOp.getContext(), {}),
+                          tryOp.getResultTypes(), tryOp.getContext());
       } else if (auto callIndirectOp = dyn_cast<CallIndirectOp>(innerOp)) {
         addFunctionType(callIndirectOp.getCalleeType());
       }
@@ -399,6 +405,30 @@ void IndexSpace::buildSymbolTable(Operation *moduleOp) {
         sym.flags |= wasm::WASM_SYMBOL_EXPORTED;
       addSymbol(std::move(sym));
     }
+  }
+
+  for (auto importOp : body.getOps<TagImportOp>()) {
+    SymbolInfo sym;
+    sym.kind = wasm::SymtabKind::Tag;
+    sym.name = importOp.getSymName().str();
+    sym.elementIndex = getTagIndex(importOp.getSymName());
+    sym.flags =
+        undefinedSymbolFlags(importOp.getSymName(), importOp.getModuleName(),
+                             importOp.getImportName());
+    addSymbol(std::move(sym));
+  }
+
+  // Tags have no linkage attributes. Only an exported tag is meant to be seen
+  // outside of its module; any other stays local so that equally named tags
+  // of two objects do not clash.
+  for (auto tagOp : body.getOps<TagOp>()) {
+    SymbolInfo sym;
+    sym.kind = wasm::SymtabKind::Tag;
+    sym.name = tagOp.getSymName().str();
+    sym.elementIndex = getTagIndex(tagOp.getSymName());
+    sym.flags = tagOp.getExportName() ? wasm::WASM_SYMBOL_EXPORTED
+                                      : wasm::WASM_SYMBOL_BINDING_LOCAL;
+    addSymbol(std::move(sym));
   }
 
   uint32_t segmentIndex = 0;

@@ -79,6 +79,9 @@ enum class ImportKind : uint8_t {
   Tag = 0x04,
 };
 
+// The only defined attribute of a tag type.
+constexpr uint8_t exceptionTagAttribute = 0x00;
+
 // Mutability
 enum class Mutability : uint8_t {
   Const = 0x00,
@@ -101,6 +104,8 @@ enum : uint8_t {
   Loop = 0x03,
   If = 0x04,
   Else = 0x05,
+  Try = 0x06,
+  Catch = 0x07,
   End = 0x0B,
   Br = 0x0C,
   BrIf = 0x0D,
@@ -346,6 +351,7 @@ enum class RelocType : uint8_t {
   R_WASM_MEMORY_ADDR_I32 = 5,
   R_WASM_TYPE_INDEX_LEB = 6,
   R_WASM_GLOBAL_INDEX_LEB = 7,
+  R_WASM_TAG_INDEX_LEB = 10,
 };
 
 // Symbol table kinds (in linking section WASM_SYMBOL_TABLE subsection)

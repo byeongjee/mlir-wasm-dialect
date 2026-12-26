@@ -786,6 +786,46 @@ def WasmStack_IfOp : WasmStack_Op<"if", [
   }];
 }
 
+def WasmStack_TryOp : WasmStack_Op<"try", [
+    SingleBlock,
+    NoTerminator,
+    DeclareOpInterfaceMethods<WasmLabelOpInterface>
+]> {
+  let summary = "Exception-catching block";
+  let description = [{
+    Runs `body`. An exception with the given tag that leaves `body` empties
+    its operand stack and continues at the start of `handler` with the payload
+    of the exception on the stack; exceptions with other tags propagate. Both
+    regions leave values of `result_types` behind. Branches to the label exit
+    the whole construct.
+
+    This is `try ... catch $tag ... end` of the legacy exception-handling
+    instructions, see `wami.try`.
+
+    ```mlir
+    wasmstack.try @try_0 : -> [i32] {
+      wasmstack.call @work : () -> i32
+    } catch @failure {
+      wasmstack.i32.load offset = 0 align = 4 : i32
+    }
+    ```
+  }];
+
+  let arguments = (ins
+    SymbolNameAttr:$label,
+    TypeArrayAttr:$result_types,
+    FlatSymbolRefAttr:$tag
+  );
+  let regions = (region SizedRegion<1>:$body, SizedRegion<1>:$handler);
+
+  let assemblyFormat = "$label `:` `->` $result_types $body `catch` $tag $handler attr-dict";
+
+  let extraClassDeclaration = [{
+    unsigned getStackInputs() { return 0; }
+    unsigned getStackOutputs() { return getResultTypes().size(); }
+  }];
+}
+
 def WasmStack_BrOp : WasmStack_Op<"br"> {
   let summary = "Unconditional branch";
   let description = [{

@@ -39,7 +39,7 @@ namespace {
 
 /// Represents a control frame for structured control flow (block, loop, if)
 struct ControlFrame {
-  enum Kind { Block, Loop, If, Else, Function };
+  enum Kind { Block, Loop, If, Else, Try, Catch, Function };
 
   Kind kind;
   StringRef label;               // Label name (may be empty)
@@ -108,6 +108,7 @@ private:
   LogicalResult handleBlockOp(BlockOp op);
   LogicalResult handleLoopOp(LoopOp op);
   LogicalResult handleIfOp(IfOp op);
+  LogicalResult handleTryOp(TryOp op);
   LogicalResult handleBrOp(BrOp op);
   LogicalResult handleBrIfOp(BrIfOp op);
   LogicalResult handleBrTableOp(BrTableOp op);
@@ -339,12 +340,13 @@ FailureOr<FunctionType> StackVerifier::resolveContSig(Operation *op,
 FailureOr<FunctionType> StackVerifier::resolveTagSig(Operation *op,
                                                      FlatSymbolRefAttr ref,
                                                      StringRef context) {
-  auto tag = SymbolTable::lookupNearestSymbolFrom<TagOp>(op, ref);
-  if (!tag) {
-    op->emitError(context) << ": unknown wasmstack.tag symbol " << ref;
-    return failure();
-  }
-  return tag.getType();
+  Operation *tag = SymbolTable::lookupNearestSymbolFrom(op, ref);
+  if (auto definition = dyn_cast_or_null<TagOp>(tag))
+    return definition.getType();
+  if (auto import = dyn_cast_or_null<TagImportOp>(tag))
+    return import.getType();
+  op->emitError(context) << ": unknown wasmstack.tag symbol " << ref;
+  return failure();
 }
 
 //===----------------------------------------------------------------------===//
@@ -361,6 +363,8 @@ LogicalResult StackVerifier::verifyStackOp(Operation *op) {
     return handleLoopOp(loopOp);
   if (auto ifOp = dyn_cast<IfOp>(op))
     return handleIfOp(ifOp);
+  if (auto tryOp = dyn_cast<TryOp>(op))
+    return handleTryOp(tryOp);
   if (auto brOp = dyn_cast<BrOp>(op))
     return handleBrOp(brOp);
   if (auto brIfOp = dyn_cast<BrIfOp>(op))
@@ -564,6 +568,41 @@ LogicalResult StackVerifier::handleIfOp(IfOp op) {
   }
 
   return success();
+}
+
+LogicalResult StackVerifier::handleTryOp(TryOp op) {
+  FailureOr<FunctionType> tagSig = resolveTagSig(op, op.getTagAttr(), "catch");
+  if (failed(tagSig))
+    return failure();
+  if (tagSig->getNumResults() != 0)
+    return op.emitError("catch: the tag of an exception must not have results");
+
+  size_t stackHeight = valueStack.size();
+  bool wasUnreachable = unreachable;
+  auto verifyRegion = [&](ControlFrame::Kind kind, Region &region,
+                          TypeRange initialStack) -> LogicalResult {
+    valueStack.resize(stackHeight);
+    unreachable = wasUnreachable;
+
+    ControlFrame frame;
+    frame.kind = kind;
+    frame.label = op.getLabel();
+    frame.resultTypes =
+        llvm::to_vector(op.getResultTypes().getAsValueRange<TypeAttr>());
+    frame.stackHeightAtEntry = stackHeight;
+    frame.op = op;
+    pushControlFrame(std::move(frame));
+    for (Type type : initialStack)
+      pushValue(type);
+    if (failed(walkBody(region)))
+      return failure();
+    return popControlFrame();
+  };
+
+  if (failed(verifyRegion(ControlFrame::Try, op.getBody(), {})))
+    return failure();
+  return verifyRegion(ControlFrame::Catch, op.getHandler(),
+                      tagSig->getInputs());
 }
 
 LogicalResult StackVerifier::handleBrOp(BrOp op) {

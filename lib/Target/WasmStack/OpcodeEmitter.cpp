@@ -125,6 +125,8 @@ bool OpcodeEmitter::emitOperation(Operation *op) {
     return true;
   if (emitMiscOp(op))
     return true;
+  if (auto tryOp = dyn_cast<TryOp>(op))
+    return emitTry(tryOp);
   if (isa<DataAddressOp, TableIndexOp>(op))
     return emitLinkingOp(op);
   if (emitSignExtendOp(op))
@@ -1219,28 +1221,16 @@ bool OpcodeEmitter::emitStackSwitchingOp(Operation *op) {
 
   if (auto suspendOp = dyn_cast<SuspendOp>(op)) {
     writer.writeByte(wc::Opcode::Suspend);
-    auto tagIdx = indexSpace.tryGetTagIndex(suspendOp.getTagAttr().getValue());
-    if (!tagIdx) {
-      suspendOp.emitOpError("unknown wasmstack.tag symbol ")
-          << suspendOp.getTagAttr();
-      return false;
-    }
-    writer.writeULEB128(*tagIdx);
-    return true;
+    return emitTagIndex(op, suspendOp.getTagAttr());
   }
 
   auto emitHandlers = [&](Operation *resumeLikeOp, ArrayAttr handlers) -> bool {
     writer.writeULEB128(handlers.size());
     for (Attribute attr : handlers) {
       if (auto onSwitch = dyn_cast<OnSwitchHandlerAttr>(attr)) {
-        auto tagIdx = indexSpace.tryGetTagIndex(onSwitch.getTag().getValue());
-        if (!tagIdx) {
-          resumeLikeOp->emitError("unknown handler tag symbol ")
-              << onSwitch.getTag();
-          return false;
-        }
         writer.writeULEB128(1); // switch handler kind
-        writer.writeULEB128(*tagIdx);
+        if (!emitTagIndex(resumeLikeOp, onSwitch.getTag()))
+          return false;
         continue;
       }
 
@@ -1252,12 +1242,8 @@ bool OpcodeEmitter::emitStackSwitchingOp(Operation *op) {
       }
 
       writer.writeULEB128(0); // ordinary suspension handler
-      auto tagIdx = indexSpace.tryGetTagIndex(onLabel.getTag().getValue());
-      if (!tagIdx) {
-        resumeLikeOp->emitError("unknown handler tag symbol ")
-            << onLabel.getTag();
+      if (!emitTagIndex(resumeLikeOp, onLabel.getTag()))
         return false;
-      }
       auto labelDepth = resolveLabelDepth(onLabel.getLabel().getValue());
       if (!labelDepth) {
         resumeLikeOp->emitError("handler label '")
@@ -1265,7 +1251,6 @@ bool OpcodeEmitter::emitStackSwitchingOp(Operation *op) {
             << "' not found in active label stack";
         return false;
       }
-      writer.writeULEB128(*tagIdx);
       writer.writeULEB128(*labelDepth);
     }
     return true;
@@ -1314,18 +1299,58 @@ bool OpcodeEmitter::emitStackSwitchingOp(Operation *op) {
           << switchOp.getContTypeAttr();
       return false;
     }
-    auto tagIdx = indexSpace.tryGetTagIndex(switchOp.getTagAttr().getValue());
-    if (!tagIdx) {
-      switchOp.emitOpError("unknown wasmstack.tag symbol ")
-          << switchOp.getTagAttr();
-      return false;
-    }
     writer.writeULEB128(*contIdx);
-    writer.writeULEB128(*tagIdx);
-    return true;
+    return emitTagIndex(op, switchOp.getTagAttr());
   }
 
   return false;
+}
+
+//===----------------------------------------------------------------------===//
+// Tags and exceptions
+//===----------------------------------------------------------------------===//
+
+bool OpcodeEmitter::emitTagIndex(Operation *op, FlatSymbolRefAttr tag) {
+  std::optional<uint32_t> tagIndex = indexSpace.tryGetTagIndex(tag.getValue());
+  if (!tagIndex) {
+    op->emitOpError("unknown wasmstack.tag symbol ") << tag;
+    return false;
+  }
+  if (!tracker) {
+    writer.writeULEB128(*tagIndex);
+    return true;
+  }
+
+  std::optional<uint32_t> symbolIndex =
+      indexSpace.tryGetSymbolIndex(tag.getValue(), wc::SymtabKind::Tag);
+  if (!symbolIndex) {
+    op->emitOpError("missing relocation symbol for tag ") << tag;
+    return false;
+  }
+  tracker->addCodeRelocation(
+      static_cast<uint8_t>(wc::RelocType::R_WASM_TAG_INDEX_LEB),
+      sectionOffset + writer.offset(), *symbolIndex);
+  writer.writeFixedULEB128(*tagIndex);
+  return true;
+}
+
+bool OpcodeEmitter::emitTry(TryOp tryOp) {
+  writer.writeByte(wc::Opcode::Try);
+  if (!emitBlockType(tryOp, /*paramTypes=*/ArrayAttr(), tryOp.getResultTypes()))
+    return false;
+
+  ScopedLabel label(*this, tryOp.getLabel(), /*isLoop=*/false);
+  for (Operation &nested : tryOp.getBody().front())
+    if (!emitOperation(&nested))
+      return false;
+  writer.writeByte(wc::Opcode::Catch);
+  if (!emitTagIndex(tryOp, tryOp.getTagAttr()))
+    return false;
+  for (Operation &nested : tryOp.getHandler().front())
+    if (!emitOperation(&nested))
+      return false;
+  writer.writeByte(wc::Opcode::End);
+  return true;
 }
 
 //===----------------------------------------------------------------------===//

@@ -22,6 +22,8 @@ class Operation;
 
 namespace mlir::wasmstack {
 
+class TryOp;
+
 /// Translates WasmStack operations into binary WebAssembly opcodes.
 /// Manages a label stack for resolving symbolic branch targets to depth
 /// indices.
@@ -57,6 +59,11 @@ private:
   /// Emit block type encoding for a block/loop/if.
   bool emitBlockType(Operation *op, ArrayAttr paramTypes,
                      ArrayAttr resultTypes);
+
+  /// Emit the index of `tag`, patched by the linker in a relocatable object.
+  bool emitTagIndex(Operation *op, FlatSymbolRefAttr tag);
+
+  bool emitTry(TryOp tryOp);
 
   // Emit helpers for specific op categories
   bool emitConstOp(Operation *op);

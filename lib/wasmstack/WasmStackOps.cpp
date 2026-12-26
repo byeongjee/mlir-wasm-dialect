@@ -252,6 +252,17 @@ TypeRange IfOp::getBranchResultTypes() {
 }
 
 //===----------------------------------------------------------------------===//
+// TryOp
+//===----------------------------------------------------------------------===//
+
+StringRef TryOp::getLabelName() { return getLabel(); }
+
+TypeRange TryOp::getBranchResultTypes() {
+  // See BlockOp::getBranchResultTypes().
+  return TypeRange();
+}
+
+//===----------------------------------------------------------------------===//
 // Branch Target Verification (shared by BrOp, BrIfOp)
 //===----------------------------------------------------------------------===//
 
@@ -271,6 +282,9 @@ static LogicalResult verifyBranchTarget(Operation *op, StringRef targetName) {
       auto label = ifOp.getLabel();
       if (label.has_value() && label.value() == targetName)
         return success();
+    } else if (auto tryOp = dyn_cast<TryOp>(parent)) {
+      if (tryOp.getLabel() == targetName)
+        return success();
     }
     if (isa<FuncOp>(parent)) {
       // Reached function boundary without finding target
@@ -280,7 +294,7 @@ static LogicalResult verifyBranchTarget(Operation *op, StringRef targetName) {
   }
 
   return op->emitOpError("branch target '")
-         << targetName << "' not found in enclosing block/loop/if";
+         << targetName << "' not found in enclosing block/loop/if/try";
 }
 
 //===----------------------------------------------------------------------===//
