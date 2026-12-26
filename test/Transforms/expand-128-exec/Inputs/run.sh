@@ -12,7 +12,7 @@
 set -euo pipefail
 
 wasm_opt=$1
-llvm_bin=$2
+PATH="$2:$PATH"
 wasi_sdk=$3
 run_wasi=$4
 work=$5
@@ -28,11 +28,11 @@ run_pass_order() {
   shift
   "$wasm_opt" "$work/ops.mlir" "$@" |
     python3 "$here/wami_memory_to_llvm.py" >"$work/$name.llvm.mlir"
-  "$llvm_bin/mlir-opt" "$work/$name.llvm.mlir" --convert-scf-to-cf \
+  mlir-opt "$work/$name.llvm.mlir" --convert-scf-to-cf \
     --convert-math-to-llvm --convert-arith-to-llvm --convert-func-to-llvm \
     --convert-cf-to-llvm --reconcile-unrealized-casts |
-    "$llvm_bin/mlir-translate" --mlir-to-llvmir >"$work/$name.ll"
-  "$llvm_bin/llc" -mtriple=wasm32-wasi -O0 -filetype=obj "$work/$name.ll" -o "$work/$name.o"
+    mlir-translate --mlir-to-llvmir >"$work/$name.ll"
+  llc -mtriple=wasm32-wasi -O0 -filetype=obj "$work/$name.ll" -o "$work/$name.o"
   "$wasi_sdk/bin/wasm-ld" -m wasm32 --fatal-warnings -L"$sysroot_lib" \
     "$sysroot_lib/crt1-command.o" "$work/harness.o" "$work/$name.o" -lc \
     "$wasi_sdk/lib/clang/19/lib/wasi/libclang_rt.builtins-wasm32.a" \
