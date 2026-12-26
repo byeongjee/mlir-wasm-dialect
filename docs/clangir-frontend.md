@@ -66,9 +66,8 @@ WAMI backend:
 The frontend needs an LLVM/MLIR install that also contains Clang with ClangIR.
 It is built from the `LLVM_COMMIT` pinned in
 `.github/workflows/build-and-test.yml`, with the patches in `llvm-patches`
-applied. The patches fix crashes, rejected programs and one miscompilation
-(differences of pointers to variable-length arrays) in ClangIR for wasm32. Each
-patch file describes its change.
+applied. The patches fix crashes, rejected programs and miscompilations in
+ClangIR for wasm32. Each patch file describes its change.
 
 `$WAMI` is this repository, `$PREFIX` the install directory:
 
