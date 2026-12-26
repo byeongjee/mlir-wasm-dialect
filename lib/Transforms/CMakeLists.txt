@@ -2,6 +2,7 @@ add_mlir_dialect_library(
   MLIRLocalTransforms
   AffineAccumulatorPromotion.cpp
   AffineSimplifyIf.cpp
+  EraseUnreachableBlocks.cpp
   HoistFromScfIf.cpp
   LegalizeIntWidths.cpp
   LoopAccumulatorPromotion.cpp
