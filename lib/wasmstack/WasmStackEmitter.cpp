@@ -1029,7 +1029,7 @@ Block *WasmStackEmitter::emitTerminatorAndGetNext(Operation *terminator,
     return nullptr; // Stop processing - function ends
   }
 
-  // For other terminators, just return nullptr
+  fail(terminator, "unhandled terminator in stackification emitter");
   return nullptr;
 }
 
@@ -1295,6 +1295,12 @@ void WasmStackEmitter::emitLoad(wami::LoadOp loadOp) {
   Value result = loadOp.getResult();
   Type resultType = result.getType();
 
+  if (loadOp.getMemBits()) {
+    fail(loadOp, "narrow wami.load is not supported by the stackification "
+                 "emitter");
+    return;
+  }
+
   emitOperandIfNeeded(addr);
   if (failed)
     return;
@@ -1312,6 +1318,9 @@ void WasmStackEmitter::emitLoad(wami::LoadOp loadOp) {
   } else if (resultType.isF64()) {
     F64LoadOp::create(builder, loc, builder.getI32IntegerAttr(0),
                       builder.getI32IntegerAttr(8), TypeAttr::get(resultType));
+  } else {
+    fail(loadOp, "unsupported wami.load type in stackification emitter");
+    return;
   }
   materializeResult(loc, result);
 }
@@ -1321,6 +1330,12 @@ void WasmStackEmitter::emitStore(wami::StoreOp storeOp) {
   Value addr = storeOp.getAddress();
   Value value = storeOp.getValue();
   Type valueType = value.getType();
+
+  if (storeOp.getMemBits()) {
+    fail(storeOp, "narrow wami.store is not supported by the stackification "
+                  "emitter");
+    return;
+  }
 
   emitOperandIfNeeded(addr);
   if (failed)
@@ -1342,6 +1357,8 @@ void WasmStackEmitter::emitStore(wami::StoreOp storeOp) {
   } else if (valueType.isF64()) {
     F64StoreOp::create(builder, loc, builder.getI32IntegerAttr(0),
                        builder.getI32IntegerAttr(8), TypeAttr::get(valueType));
+  } else {
+    fail(storeOp, "unsupported wami.store type in stackification emitter");
   }
 }
 
