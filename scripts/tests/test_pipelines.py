@@ -68,13 +68,18 @@ def test_cir_allocas_are_hoisted_before_gotos_can_jump_past_them():
     assert passes.index("cir-hoist-allocas") < passes.index("cir-flatten-cfg")
 
 
-@pytest.mark.parametrize("consumer", ["convert-cir-to-core", "lift-cf-to-scf"])
-def test_unreachable_blocks_are_erased_right_before_passes_that_cannot_handle_them(
-    consumer,
-):
+def test_unreachable_blocks_are_erased_right_before_the_lift():
     passes = pipelines.CIR_TO_WASMSTACK
 
-    assert passes[passes.index(consumer) - 1] == "erase-unreachable-blocks"
+    assert passes[passes.index("lift-cf-to-scf") - 1] == "erase-unreachable-blocks"
+
+
+def test_blocks_survive_until_the_conversion_has_lowered_label_addresses():
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert "erase-unreachable-blocks" not in passes[
+        : passes.index("convert-cir-to-core")
+    ]
 
 
 def test_lifted_code_is_canonicalized_before_poison_is_given_a_value():
@@ -152,7 +157,7 @@ def test_cir_pipeline_is_the_documented_pass_sequence():
     assert pipelines.builtin_module(pipelines.CIR_TO_WASMSTACK) == (
         "builtin.module("
         "cir-hoist-allocas, cir-flatten-cfg, cir-goto-solver, "
-        "cir-fold-empty-branches, erase-unreachable-blocks, convert-cir-to-core, "
+        "cir-fold-empty-branches, convert-cir-to-core, "
         "lower-setjmp, "
         "erase-unreachable-blocks, lift-cf-to-scf, canonicalize, "
         "ub-poison-to-zero, expand-f128, expand-wide-ints, legalize-int-widths, "

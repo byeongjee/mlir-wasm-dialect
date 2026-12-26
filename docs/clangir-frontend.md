@@ -31,35 +31,33 @@ ClangIR to core dialects (the `cir-*` passes are part of Clang):
 2. `cir-flatten-cfg`: replaces structured ClangIR control flow by basic blocks.
 3. `cir-goto-solver`: replaces `goto` by branches.
 4. `cir-fold-empty-branches`: removes blocks that only branch.
-5. `erase-unreachable-blocks`: erases unreachable blocks, which dialect
-   conversion does not visit.
-6. `convert-cir-to-core` (`lib/CIRToCore`): converts flat ClangIR to `func`,
+5. `convert-cir-to-core` (`lib/CIRToCore`): converts flat ClangIR to `func`,
    `arith`, `math`, `cf`, `ub` and `wami` operations, with function signatures
-   lowered to the wasm32 C ABI.
+   lowered to the wasm32 C ABI. It erases unreachable blocks first.
 
 Structured control flow:
 
-7. `erase-unreachable-blocks`: `lift-cf-to-scf` rejects unreachable blocks.
-8. `lift-cf-to-scf`: lifts the control-flow graph to `scf`.
-9. `canonicalize`: removes most of the values the lift introduces.
+6. `erase-unreachable-blocks`: `lift-cf-to-scf` rejects unreachable blocks.
+7. `lift-cf-to-scf`: lifts the control-flow graph to `scf`.
+8. `canonicalize`: removes most of the values the lift introduces.
 
 Legalization to what WebAssembly supports (`lib/Transforms`):
 
-10. `ub-poison-to-zero`: replaces poison by zero.
-11. `expand-f128`: expands `long double` to two `i64` and soft-float calls.
-12. `expand-wide-ints`: expands integers of 65 to 128 bits to two `i64`.
-13. `legalize-int-widths`: rewrites the remaining integers of unusual widths to
+9. `ub-poison-to-zero`: replaces poison by zero.
+10. `expand-f128`: expands `long double` to two `i64` and soft-float calls.
+11. `expand-wide-ints`: expands integers of 65 to 128 bits to two `i64`.
+12. `legalize-int-widths`: rewrites the remaining integers of unusual widths to
     `i32` or `i64`.
-14. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`.
-15. `wami-lower-frame`: lowers stack allocations to stack pointer arithmetic.
+13. `scf-index-switch-to-if`: lowers `scf.index_switch` to nested `scf.if`.
+14. `wami-lower-frame`: lowers stack allocations to stack pointer arithmetic.
 
 WAMI backend:
 
-16. `wami-convert-scf`, `wami-convert-arith`, `wami-convert-math`,
+15. `wami-convert-scf`, `wami-convert-arith`, `wami-convert-math`,
     `wami-convert-func`: convert each dialect to WasmSSA and `wami`.
-17. `reconcile-unrealized-casts`: removes the casts the conversions leave.
-18. `convert-to-wasmstack`: stackifies WasmSSA into the `wasmstack` dialect.
-19. `verify-wasmstack`: checks stack balance and types.
+16. `reconcile-unrealized-casts`: removes the casts the conversions leave.
+17. `convert-to-wasmstack`: stackifies WasmSSA into the `wasmstack` dialect.
+18. `verify-wasmstack`: checks stack balance and types.
 
 ## Build LLVM with ClangIR
 
