@@ -13,6 +13,8 @@ Abstraction](https://arxiv.org/abs/2506.16048).
 - `wasm-opt`: driver for passes
 - `wasm-emit`: MLIR-to-Wasm binary tool
 - `include/Coro`, `lib/Coro`: coroutine intrinsics and passes
+- `include/CIRToCore`, `lib/CIRToCore`: ClangIR frontend (`convert-cir-to-core`),
+  built only with `-DWAMI_ENABLE_CIR=ON`
 - `benchmark/polybench`: benchmark scripts
 - `toolchain/local-executor`, `toolchain/mcu-wasm-executor`, `toolchain/wasmtime-executor`: runtime harnesses
 - `toolchain/wasi-executor`: runs WASI command modules on Node.js (`node:wasi`)
@@ -40,6 +42,14 @@ cmake -G Ninja -S . -B build \
   -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --target check-wasm
 ```
+
+The ClangIR frontend is optional. It needs an LLVM built with
+`-DLLVM_ENABLE_PROJECTS="clang;mlir" -DCLANG_ENABLE_CIR=ON`; add
+`-DWAMI_ENABLE_CIR=ON -DClang_DIR=$PREFIX/lib/cmake/clang` to the configure
+command above. `wasm-opt` then parses ClangIR, offers the upstream ClangIR
+passes (`--cir-flatten-cfg` and others) and `--convert-cir-to-core`, which
+converts flattened ClangIR to core MLIR dialects and the linear-memory
+operations of the WAMI dialect.
 
 ## Test
 

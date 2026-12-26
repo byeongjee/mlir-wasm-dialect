@@ -6,6 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+#ifdef WAMI_ENABLE_CIR
+#include "CIRToCore/CIRToCorePasses.h"
+#include "clang/CIR/InitAllDialects.h"
+#endif
 #include "Coro/CoroPasses.h"
 #include "Transforms/TransformsPasses.h"
 #include "WAMI/WAMIDialect.h"
@@ -46,6 +50,10 @@ int main(int argc, char **argv) {
                   mlir::wasmssa::WasmSSADialect, mlir::wami::WAMIDialect,
                   mlir::wasmstack::WasmStackDialect, mlir::LLVM::LLVMDialect>();
   mlir::func::registerInlinerExtension(registry);
+#ifdef WAMI_ENABLE_CIR
+  mlir::cirtocore::registerPasses();
+  cir::registerAllDialects(registry);
+#endif
   // Add the following to include *all* MLIR Core dialects, or selectively
   // include what you need like above. You only need to register dialects that
   // will be *parsed* by the tool, not the one generated
