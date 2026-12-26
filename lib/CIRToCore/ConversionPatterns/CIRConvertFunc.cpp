@@ -100,6 +100,12 @@ FuncOpLowering::moveBody(cir::FuncOp op, func::FuncOp function,
   return success();
 }
 
+/// Programs may rely on an always_inline function being inlined and provide no
+/// external definition. Calling a local copy of the body has the same effect.
+bool mustBeInlined(cir::FuncOp op) {
+  return op.getInlineKind() == cir::InlineKind::AlwaysInline;
+}
+
 LogicalResult
 FuncOpLowering::matchAndRewrite(cir::FuncOp op, OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const {
@@ -113,7 +119,8 @@ FuncOpLowering::matchAndRewrite(cir::FuncOp op, OpAdaptor adaptor,
 
   bool isInlineCopy =
       op.getLinkage() == cir::GlobalLinkageKind::AvailableExternallyLinkage;
-  bool isDefinition = !op.isDeclaration() && !isInlineCopy;
+  bool isDefinition =
+      !op.isDeclaration() && (!isInlineCopy || mustBeInlined(op));
   auto function = func::FuncOp::create(rewriter, loc, symbol->coreName,
                                        signature->coreType);
   if (isInlineCopy)
