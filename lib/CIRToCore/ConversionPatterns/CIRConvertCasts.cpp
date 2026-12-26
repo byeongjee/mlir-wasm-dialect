@@ -7,7 +7,8 @@
 //===----------------------------------------------------------------------===//
 //
 // This file implements the conversion of the scalar kinds of cir.cast.
-// Complex-number kinds are rejected until complex values are supported.
+// Complex-number kinds are rejected: clang expands them before it emits
+// ClangIR.
 //
 //===----------------------------------------------------------------------===//
 
