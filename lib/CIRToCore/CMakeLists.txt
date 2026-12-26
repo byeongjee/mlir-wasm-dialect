@@ -6,7 +6,7 @@ add_mlir_dialect_library(
   GlobalInitializer.cpp
   LabelAddresses.cpp
   LoopCarriedAggregates.cpp
-  OverflowOperands.cpp
+  OverflowChecks.cpp
   ProgramEntry.cpp
   RecordABI.cpp
   StaticInitialization.cpp
