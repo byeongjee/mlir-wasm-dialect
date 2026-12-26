@@ -132,6 +132,11 @@ LogicalResult CallOpLowering::callKnownFunction(cir::CallOp op,
                                                 LoweredCall &call,
                                                 OpBuilder &builder) const {
   Location loc = op.getLoc();
+  // wasi-libc defines neither setjmp nor longjmp: clang rewrites both to
+  // exception handling, which this conversion does not do.
+  bool isLongjmp = !callee.isDefinition && callee.coreName == "longjmp";
+  if (isLongjmp || op->hasAttr(cir::CIRDialect::getReturnsTwiceAttrName()))
+    return unsupported(loc, "nonlocal jump through @" + callee.coreName);
   FailureOr<LoweredSignature> calleeSignature =
       context.lowerSignature(callee, loc);
   if (failed(calleeSignature))
