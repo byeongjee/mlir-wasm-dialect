@@ -40,8 +40,15 @@ RUN_STAGE = "run"
 # execute.exp compiles everything with -w; the suite is run at a single
 # optimization level because it validates the frontend, not an optimizer.
 # The C dialect is pinned to the one the suite passes most tests in, so that
-# two clang versions with different defaults build the same programs.
-BASE_CFLAGS: tuple[str, ...] = ("-O0", "-w", "-std=gnu17")
+# two clang versions with different defaults build the same programs; the
+# diagnostics are those that newer clang versions turned into errors.
+BASE_CFLAGS: tuple[str, ...] = (
+    "-O0",
+    "-w",
+    "-std=gnu17",
+    "-Wno-error=incompatible-pointer-types",
+    "-Wno-error=parentheses",
+)
 
 # What the suite needs beyond bare wasm32-wasi: wasi-libc's opt-in mmap
 # emulation (a macro at compile time, a library at link time), and

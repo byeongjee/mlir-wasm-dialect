@@ -138,9 +138,7 @@ class TestCflags:
         assert torture.cflags_for(
             case, directives, _options(suite, cflags=("-DH",))
         ) == (
-            "-O0",
-            "-w",
-            "-std=gnu17",
+            *torture.BASE_CFLAGS,
             "-DH",
             "-fno-inline",
             "-std=gnu89",
@@ -349,7 +347,7 @@ class TestReport:
         )
 
         assert document["frontend"] == "llvm"
-        assert document["cflags"] == ["-O0", "-w", "-std=gnu17", "-DX"]
+        assert document["cflags"] == [*torture.BASE_CFLAGS, "-DX"]
         assert document["libraries"] == ["setjmp"]
         assert document["summary"] == torture.status_counts([_result("a")])
 
