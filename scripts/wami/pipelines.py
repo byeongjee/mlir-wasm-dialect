@@ -93,29 +93,55 @@ WAMI_TO_WASMSTACK = (
     *CORE_TO_WASMSTACK,
 )
 
-# Unstructured ClangIR -> core dialects (arith, math, cf, func, ub) with
-# linear-memory access expressed in the wami dialect.
-CIR_TO_CORE = (
+_ERASE_UNREACHABLE_BLOCKS = "erase-unreachable-blocks"
+
+# Structured ClangIR -> one flat CFG per function. Allocas are hoisted first
+# because a goto or a switch case may jump past a declaration, leaving its
+# alloca in a block that no longer dominates the uses.
+CIR_FLATTEN = (
+    "cir-hoist-allocas",
     "cir-flatten-cfg",
     "cir-goto-solver",
+    "cir-fold-empty-branches",
+)
+
+# Flat ClangIR -> the core contract: func, arith, math, cf and ub with linear
+# memory expressed in the wami dialect. Dialect conversion never visits an
+# unreachable block, so none may be left to convert.
+CIR_TO_CORE = (
+    *CIR_FLATTEN,
+    _ERASE_UNREACHABLE_BLOCKS,
     "convert-cir-to-core",
+)
+
+# cf -> scf. The lift fails on unreachable blocks and leaves the function
+# half-transformed. The canonicalization after it removes most of the flag
+# and poison traffic the lift introduces; control-flow-sink and
+# remove-dead-values are left out on purpose: on the deep nests the lift
+# builds from sequential early exits they take minutes or blow the IR up.
+CORE_LIFT_TO_SCF = (
+    _ERASE_UNREACHABLE_BLOCKS,
+    "lift-cf-to-scf",
     "canonicalize",
 )
 
-# Makes core-dialect code produced from C acceptable to the WAMI lowering:
-# structured control flow only, and no value type WebAssembly lacks.
+# Removes every value type and construct WebAssembly lacks. The 1:N type
+# expansions need structured control flow (branch operands only convert 1:1)
+# and a poison-free input. Narrow integers are legalized after them because
+# the expansions still produce narrow values (truncations, carries, compares).
 CORE_LEGALIZE_FOR_WASM = (
-    "lift-cf-to-scf",
-    "legalize-int-widths",
+    "ub-poison-to-zero",
     "expand-wide-ints",
     "expand-f128",
-    "lower-scf-index-switch",
-    "canonicalize",
+    "legalize-int-widths",
+    "scf-index-switch-to-if",
 )
 
 CIR_TO_WASMSTACK = (
     *CIR_TO_CORE,
+    *CORE_LIFT_TO_SCF,
     *CORE_LEGALIZE_FOR_WASM,
+    "wami-lower-frame",
     *CORE_TO_WASMSTACK,
 )
 

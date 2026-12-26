@@ -23,6 +23,9 @@ _COMPILER_RT_TARGET_DIR = "wasip1"
 
 # wasm-ld defaults to 64 KiB, which ordinary recursive C overflows.
 STACK_SIZE_BYTES = 8 * 1024 * 1024
+# wasm-ld puts the stack above the data by default, where an overflow silently
+# overwrites globals; below the data it runs off the start of memory and traps.
+STACK_PLACEMENT_FLAG = "--stack-first"
 
 DEFAULT_CFLAGS: tuple[str, ...] = ("-O0",)
 DEFAULT_STAGE_TIMEOUT_SECONDS = 120.0
@@ -208,7 +211,7 @@ COMPILE_STAGES: dict[Frontend, tuple[str, ...]] = {
 def _link_command(
     wasm_ld: Path, sysroot: _Sysroot, objects: Sequence[Path], opts: CcOptions
 ) -> list[Arg]:
-    """The link line of clang's WASI driver, plus a usable stack size."""
+    """The link line of clang's WASI driver, plus a usable and guarded stack."""
     return [
         wasm_ld,
         "-m",
@@ -220,6 +223,7 @@ def _link_command(
         *(f"-l{library}" for library in opts.libraries),
         "-lc",
         sysroot.compiler_rt_builtins,
+        STACK_PLACEMENT_FLAG,
         "-z",
         f"stack-size={STACK_SIZE_BYTES}",
         "-o",

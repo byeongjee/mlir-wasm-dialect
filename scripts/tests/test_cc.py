@@ -190,14 +190,35 @@ class TestLink:
             "-lsetjmp", "-lwasi-emulated-mman",
             "-lc",
             str(sdk / "lib" / "clang" / "19" / "lib" / "wasip1" / "libclang_rt.builtins-wasm32.a"),
+            "--stack-first",
             "-z", "stack-size=8388608",
             "-o", str(out / "prog.wasm"),
         ]  # fmt: skip
 
-    def test_undefined_symbols_stay_link_errors(self, sdk_project, tools, tmp_path):
-        cc.compile_c(sdk_project, _options(tmp_path, "llvm"))
+    @pytest.mark.parametrize("frontend", cc.FRONTENDS)
+    def test_undefined_symbols_stay_link_errors(
+        self, sdk_project, tools, tmp_path, frontend
+    ):
+        cc.compile_c(sdk_project, _options(tmp_path, frontend))
 
         assert "--allow-undefined" not in tools.command("wasm-ld")
+
+    @pytest.mark.parametrize("frontend", cc.FRONTENDS)
+    def test_crt1_provides_the_entry_point_and_the_exports(
+        self, sdk_project, tools, tmp_path, frontend
+    ):
+        cc.compile_c(sdk_project, _options(tmp_path, frontend))
+        command = tools.command("wasm-ld")
+
+        assert "--no-entry" not in command
+        assert not [arg for arg in command if arg.startswith("--export")]
+
+    def test_stack_overflow_runs_off_memory_instead_of_into_the_data(
+        self, sdk_project, tools, tmp_path
+    ):
+        cc.compile_c(sdk_project, _options(tmp_path, "cir"))
+
+        assert "--stack-first" in tools.command("wasm-ld")
 
 
 class TestFailures:

@@ -55,7 +55,83 @@ def test_cir_control_flow_is_flattened_before_conversion_and_structured_after():
 
     assert (
         passes.index("cir-flatten-cfg")
+        < passes.index("cir-goto-solver")
         < passes.index("convert-cir-to-core")
         < passes.index("lift-cf-to-scf")
         < passes.index("wami-convert-scf")
+    )
+
+
+def test_cir_allocas_are_hoisted_before_gotos_can_jump_past_them():
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert passes.index("cir-hoist-allocas") < passes.index("cir-flatten-cfg")
+
+
+@pytest.mark.parametrize("consumer", ["convert-cir-to-core", "lift-cf-to-scf"])
+def test_unreachable_blocks_are_erased_right_before_passes_that_cannot_handle_them(
+    consumer,
+):
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert passes[passes.index(consumer) - 1] == "erase-unreachable-blocks"
+
+
+def test_lifted_code_is_canonicalized_before_poison_is_given_a_value():
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert passes[passes.index("lift-cf-to-scf") + 1] == "canonicalize"
+    assert passes.index("canonicalize") < passes.index("ub-poison-to-zero")
+
+
+@pytest.mark.parametrize("expansion", ["expand-wide-ints", "expand-f128"])
+def test_one_to_many_type_expansions_see_structured_poison_free_code(expansion):
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert (
+        passes.index("lift-cf-to-scf")
+        < passes.index("ub-poison-to-zero")
+        < passes.index(expansion)
+        < passes.index("legalize-int-widths")
+    )
+
+
+def test_switch_becomes_conditionals_once_its_scrutinee_type_is_legal():
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert (
+        passes.index("legalize-int-widths")
+        < passes.index("scf-index-switch-to-if")
+        < passes.index("wami-convert-scf")
+    )
+
+
+def test_stack_frames_are_lowered_before_the_wami_conversions():
+    passes = pipelines.CIR_TO_WASMSTACK
+
+    assert (
+        passes.index("scf-index-switch-to-if")
+        < passes.index("wami-lower-frame")
+        < passes.index("wami-convert-scf")
+    )
+
+
+@pytest.mark.parametrize("cleanup", ["control-flow-sink", "remove-dead-values"])
+def test_cir_pipeline_avoids_cleanups_that_explode_on_deeply_nested_lifted_code(
+    cleanup,
+):
+    assert cleanup not in pipelines.CIR_TO_WASMSTACK
+
+
+def test_cir_pipeline_is_the_documented_pass_sequence():
+    assert pipelines.builtin_module(pipelines.CIR_TO_WASMSTACK) == (
+        "builtin.module("
+        "cir-hoist-allocas, cir-flatten-cfg, cir-goto-solver, "
+        "cir-fold-empty-branches, erase-unreachable-blocks, convert-cir-to-core, "
+        "erase-unreachable-blocks, lift-cf-to-scf, canonicalize, "
+        "ub-poison-to-zero, expand-wide-ints, expand-f128, legalize-int-widths, "
+        "scf-index-switch-to-if, wami-lower-frame, "
+        "wami-convert-scf, wami-convert-arith, wami-convert-math, "
+        "wami-convert-func, reconcile-unrealized-casts, "
+        "convert-to-wasmstack, verify-wasmstack)"
     )
