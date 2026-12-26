@@ -74,6 +74,7 @@ struct FuncOpLowering : public OpConversionPattern<func::FuncOp> {
           wasmssa::FuncImportOp::create(rewriter, op.getLoc(), op.getName(),
                                         moduleName, importName, newFuncType);
       copyLinkageAttributes(op, importOp);
+      importOp->removeAttr(op.getSymVisibilityAttrName());
       rewriter.eraseOp(op);
       return success();
     }

@@ -138,12 +138,12 @@ func.func @libm_reuses_declaration(%a: f64) -> f64 {
   return %3 : f64
 }
 
-// CHECK: wasmssa.import_func "cos" from "env" as @cos : (f64) -> f64 {sym_visibility = "private"}
+// CHECK: wasmssa.import_func "cos" from "env" as @cos : (f64) -> f64{{$}}
 func.func private @cos(f64) -> f64
 
-// CHECK: wasmssa.import_func "fma" from "env" as @fma : (f64, f64, f64) -> f64 {sym_visibility = "private"}
-// CHECK: wasmssa.import_func "roundf" from "env" as @roundf : (f32) -> f32 {sym_visibility = "private"}
-// CHECK: wasmssa.import_func "pow" from "env" as @pow : (f64, f64) -> f64 {sym_visibility = "private"}
-// CHECK: wasmssa.import_func "expf" from "env" as @expf : (f32) -> f32 {sym_visibility = "private"}
-// CHECK: wasmssa.import_func "log" from "env" as @log : (f64) -> f64 {sym_visibility = "private"}
-// CHECK: wasmssa.import_func "sin" from "env" as @sin : (f64) -> f64 {sym_visibility = "private"}
+// CHECK: wasmssa.import_func "fma" from "env" as @fma : (f64, f64, f64) -> f64{{$}}
+// CHECK: wasmssa.import_func "roundf" from "env" as @roundf : (f32) -> f32{{$}}
+// CHECK: wasmssa.import_func "pow" from "env" as @pow : (f64, f64) -> f64{{$}}
+// CHECK: wasmssa.import_func "expf" from "env" as @expf : (f32) -> f32{{$}}
+// CHECK: wasmssa.import_func "log" from "env" as @log : (f64) -> f64{{$}}
+// CHECK: wasmssa.import_func "sin" from "env" as @sin : (f64) -> f64{{$}}

@@ -1,5 +1,5 @@
 // REQUIRES: llvm_wasm_backend, wasi_sdk, node
-// RUN: bash %S/Inputs/run.sh %wasm_opt_path %llvm_tools_dir %wasi_sdk %run_wasi %t | FileCheck %s
+// RUN: bash %S/Inputs/run.sh %wasm_opt_path %llvm_tools_dir %wasi_sdk %wasi_runner_script %t | FileCheck %s
 //
 // Runs every expansion of expand-wide-ints and expand-f128 on a grid of edge
 // case inputs and compares each result with the one computed by the same

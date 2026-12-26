@@ -473,5 +473,5 @@ func.func @narrow(%a: i8, %b: i32) -> (i32, i32, i8) {
   return %0, %1, %2 : i32, i32, i8
 }
 
-// CHECK: wasmssa.import_func "fmodf" from "env" as @fmodf : (f32, f32) -> f32 {sym_visibility = "private"}
-// CHECK: wasmssa.import_func "fmod" from "env" as @fmod : (f64, f64) -> f64 {sym_visibility = "private"}
+// CHECK: wasmssa.import_func "fmodf" from "env" as @fmodf : (f32, f32) -> f32{{$}}
+// CHECK: wasmssa.import_func "fmod" from "env" as @fmod : (f64, f64) -> f64{{$}}
