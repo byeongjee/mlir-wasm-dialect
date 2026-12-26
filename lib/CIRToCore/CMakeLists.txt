@@ -4,6 +4,7 @@ add_mlir_dialect_library(
   CIRToCorePasses.cpp
   ConversionContext.cpp
   GlobalInitializer.cpp
+  LabelAddresses.cpp
   WasmABI.cpp
   ConversionPatterns/CIRConvertArithmetic.cpp
   ConversionPatterns/CIRConvertCalls.cpp

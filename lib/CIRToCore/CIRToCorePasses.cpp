@@ -21,6 +21,7 @@
 #include "CIRToCore/ConversionPatterns/CIRConvertFunc.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertGlobals.h"
 #include "CIRToCore/ConversionPatterns/CIRConvertMemory.h"
+#include "CIRToCore/LabelAddresses.h"
 #include "WAMI/WAMIDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -95,6 +96,7 @@ public:
 
   void runOnOperation() final {
     ModuleOp module = getOperation();
+    lowerLabelAddresses(module);
     eraseUnreachableBlocksOfFunctions(module);
 
     ConversionContext context(module);
