@@ -41,7 +41,13 @@ RUN_STAGE = "run"
 # optimization level because it validates the frontend, not an optimizer.
 # The C dialect is pinned to the one the suite passes most tests in, so that
 # two clang versions with different defaults build the same programs.
-BASE_CFLAGS: tuple[str, ...] = ("-O0", "-w", "-std=gnu17")
+# The tests predate C99; newer clang releases reject these legacy constructs
+# by default, where the compiler the tests were written for only warns.
+LEGACY_C_CFLAGS: tuple[str, ...] = (
+    "-Wno-error=incompatible-pointer-types",
+    "-Wno-error=return-mismatch",
+)
+BASE_CFLAGS: tuple[str, ...] = ("-O0", "-w", "-std=gnu17", *LEGACY_C_CFLAGS)
 
 # What the suite needs beyond bare wasm32-wasi: wasi-libc's opt-in mmap
 # emulation (a macro at compile time, a library at link time), and
