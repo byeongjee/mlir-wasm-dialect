@@ -126,6 +126,7 @@ private:
   LogicalResult writeRecord(cir::ConstRecordAttr value, uint64_t offset);
   LogicalResult writeComplex(cir::ConstComplexAttr value, uint64_t offset);
   LogicalResult writeVector(cir::ConstVectorAttr value, uint64_t offset);
+  LogicalResult writeBits(ArrayAttr bits, uint64_t offset);
   LogicalResult writeElements(ArrayAttr elements, Type elementType,
                               uint64_t offset);
   LogicalResult writeAddress(FailureOr<SymbolAddress> target, Type slotType,
@@ -242,11 +243,22 @@ LogicalResult InitializerSerializer::writeVector(cir::ConstVectorAttr value,
                                                  uint64_t offset) {
   auto vectorType = cast<cir::VectorType>(value.getType());
   Type elementType = vectorType.getElementType();
-  if (isa<cir::BoolType>(elementType))
-    return unsupported(loc, "initializer of bit-packed vector " +
-                                describe(vectorType));
   writeZeros(vectorType, offset);
+  if (isa<cir::BoolType>(elementType))
+    return writeBits(value.getElts(), offset);
   return writeElements(value.getElts(), elementType, offset);
+}
+
+LogicalResult InitializerSerializer::writeBits(ArrayAttr bits,
+                                               uint64_t offset) {
+  for (auto [index, bit] : llvm::enumerate(bits)) {
+    auto boolean = dyn_cast<cir::BoolAttr>(bit);
+    if (!boolean)
+      return unsupported(loc, "initializer " + describe(bit) + " of one bit");
+    if (boolean.getValue())
+      result.bytes[offset + index / 8] |= 1 << (index % 8);
+  }
+  return success();
 }
 
 LogicalResult

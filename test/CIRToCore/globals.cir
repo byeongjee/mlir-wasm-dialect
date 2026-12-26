@@ -59,6 +59,12 @@ cir.global external @in_a_section = #cir.int<7> : !s32i align(4) section("mysect
 // CHECK: wami.global @zero_in_a_section size 4 align 4 section "mysection"{{$}}
 cir.global external @zero_in_a_section = #cir.int<0> : !s32i align(4) section("mysection")
 
+// CHECK: wami.global @bool_vector size 2 align 2 initializer "\82\03"
+cir.global external @bool_vector = #cir.const_vector<[#cir.bool<false> : !cir.bool, #cir.bool<true> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<true> : !cir.bool, #cir.bool<true> : !cir.bool, #cir.bool<true> : !cir.bool]> : !cir.vector<10 x !cir.bool> align(2)
+
+// CHECK: wami.global @array_of_bool_vectors size 2 align 1 initializer "\01\0E"
+cir.global external @array_of_bool_vectors = #cir.const_array<[#cir.const_vector<[#cir.bool<true> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<false> : !cir.bool, #cir.bool<false> : !cir.bool]> : !cir.vector<4 x !cir.bool>, #cir.const_vector<[#cir.bool<false> : !cir.bool, #cir.bool<true> : !cir.bool, #cir.bool<true> : !cir.bool, #cir.bool<true> : !cir.bool]> : !cir.vector<4 x !cir.bool>]> : !cir.array<!cir.vector<4 x !cir.bool> x 2> align(1)
+
 // CHECK: wami.global private @declared_in_a_section external
 cir.global "private" external @declared_in_a_section : !s32i align(4) section("mysection")
 
